@@ -1,0 +1,7 @@
+.django_secret_key
+.env
+.ncss-cookies.txt
+uploads/
+*.sqlite3
+*.bak
+__pycache__/

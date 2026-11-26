@@ -1,0 +1,17 @@
+# Analyse statique du backend : `ruff check .` (pip install ruff).
+line-length = 160
+target-version = "py312"
+extend-exclude = ["accounts/migrations"]
+
+[lint]
+# Erreurs, bugs probables, imports ordonnes, modernisation, regles Django.
+select = ["E", "F", "W", "B", "I", "UP", "DJ", "C4", "SIM", "PIE", "PERF"]
+# Lignes longues tolerees (tableaux de donnees, messages) ; formatage non impose.
+ignore = ["E501", "SIM108"]
+
+[lint.isort]
+known-first-party = ["accounts", "support_rh"]
+
+[lint.per-file-ignores]
+# Petits lambdas d'appel dans les tests : plus lisibles qu'un def.
+"accounts/tests/*" = ["E731"]

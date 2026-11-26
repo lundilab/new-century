@@ -1,0 +1,3 @@
+-r requirements.txt
+# Outils de developpement : analyse statique (ruff check .)
+ruff==0.14.1

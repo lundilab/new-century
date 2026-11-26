@@ -1,0 +1,35 @@
+# --- Secrets : ne jamais publier ---
+.env
+.env.*
+!.env.example
+.django_secret_key
+.ncss-cookies.txt
+
+# --- Données réelles du personnel (restent sur la machine / le serveur) ---
+DATA_POINTEUSE/
+backend/support_rh/uploads/
+*.sqlite3
+*.sql
+*.bak
+
+# --- Dépendances et fichiers générés ---
+node_modules/
+dist/
+dist-ssr/
+coverage/
+__pycache__/
+*.pyc
+.ruff_cache/
+.pytest_cache/
+.venv/
+venv/
+staticfiles/
+*.log
+logs/
+
+# --- Éditeur / système ---
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+*.sw?
