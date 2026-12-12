@@ -1,16 +1,28 @@
+import { canonicalSchoolCode, schoolHasTimetable } from './school'
+
 export const PERSONNEL_TYPES = [
   { value: 'collaborator', label: { fr: 'Collaborateur', en: 'Staff' } },
+  { value: 'aide', label: { fr: 'Aide', en: 'Assistant' } },
   { value: 'administration', label: { fr: 'Administration', en: 'Administration' } },
   { value: 'driver', label: { fr: 'Personnel chauffeur', en: 'Drivers' } },
   { value: 'cleaning', label: { fr: 'Service d’entretien', en: 'Maintenance staff' } },
 ]
 
+export function personnelTypesForSchool(school = '') {
+  const code = canonicalSchoolCode(school)
+  return PERSONNEL_TYPES.filter((item) => item.value !== 'aide' || ['NCBS', 'NCIIBS'].includes(code))
+}
+
 const PERSONNEL_TYPE_STORAGE_KEY = 'ncil-personnel-type'
 
-/* Statut permanent / vacataire (vacant pour l'entretien) : collaborateurs et
-   service d'entretien (même règle que le backend, EMPLOYMENT_PERSONNEL_TYPES).
-   Administration et chauffeurs : attendus chaque jour ouvré, sans statut. */
-export function hasEmploymentStatus(personnelType) {
+/* Statut permanent / vacataire (vacant pour l'entretien), même règle que le
+   backend (employment.has_employment_status, décision du 2026-12-01) :
+   enseignants des écoles avec emploi du temps (NCIL, NCILII) et service
+   d'entretien. NCBS / NCIIBS, Administration et chauffeurs : sans statut.
+   Sans école précisée, un collaborateur est supposé avoir un statut. */
+export function hasEmploymentStatus(personnelType, school = '') {
+  // NCBS / NCIIBS : ni permanent ni vacataire, quelle que soit la catégorie.
+  if (school && !schoolHasTimetable(school)) return false
   return personnelType === 'collaborator' || personnelType === 'cleaning'
 }
 
@@ -40,6 +52,7 @@ export function personnelTypeLabel(value, fr = true) {
 /* Personnes d'une catégorie, pour les compteurs (« 3 collaborateur(s) irrégulier(s) »). */
 const STAFF_NOUNS = {
   collaborator: ['collaborateur(s)', 'staff member(s)'],
+  aide: ['aide(s)', 'assistant(s)'],
   administration: ['agent(s) administratif(s)', 'administrative staff'],
   driver: ['chauffeur(s)', 'driver(s)'],
   cleaning: ['agent(s) d’entretien', 'maintenance staff'],

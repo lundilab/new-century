@@ -72,6 +72,11 @@ let fetchMock
 beforeEach(() => {
   selectedSpecialDays = []
   fetchMock = vi.fn(async (url, init) => {
+    if (url === '/api/auth/csrf/') return new Response(JSON.stringify({ csrfToken: 'tok' }))
+    if (url === '/api/rh/reports/punch-clock/refresh/') {
+      const { months } = JSON.parse(init.body)
+      return new Response(JSON.stringify({ readAt: '2026-12-01T08:00:00Z', months: [...months, '2026-12'].map((month) => ({ month, ok: true, people: 3 })) }))
+    }
     if (url.startsWith('/api/rh/reports/special-days/')) {
       if (init?.method === 'PUT') selectedSpecialDays = JSON.parse(init.body).dates
       return new Response(JSON.stringify({ dates: selectedSpecialDays }))
@@ -98,7 +103,8 @@ beforeEach(() => {
     if (params.get('school') === 'NCIL' && params.get('personnelType') === 'collaborator') {
       data.staff = [...data.staff, {
         staffCode: 'T-05', name: 'HONBA JOSPIN', employment: 'vacataire', workDays: [],
-        hasPunch: false, punchedDates: [], inLatestRoster: false,
+        // Retirée de la pointeuse : jamais dans « jamais venu ».
+        hasPunch: false, punchedDates: [], inLatestRoster: false, inCurrentRoster: false,
       }]
     }
     return new Response(JSON.stringify(data))
@@ -120,12 +126,14 @@ const linesOf = (block) => [...block.rows].map((row) => [...row.cells].map((cell
 const names = (root) => people(root).map((block) => block.querySelector('th strong').textContent)
 
 describe('Module Rapports : observations de la pointeuse', () => {
-  it('filtre les irrégularités du mois pour ne garder que les personnes ayant pointé', async () => {
+  it('deux filtres seulement : Irrégularités (personnes ayant pointé) et Jamais venu', async () => {
     render(<ReportsView language="fr" school="NCILII" initialMonth="2026-10" />)
-    expect(await screen.findByText('SANS POINTAGE')).toBeTruthy()
-    fireEvent.click(screen.getByRole('radio', { name: 'Irrégularités + pointage' }))
+    expect((await screen.findAllByText('NGANTCHA ALAIN')).length).toBeGreaterThan(0)
+    expect(within(screen.getByRole('radiogroup', { name: 'Filtre global' })).getAllByRole('radio').map((radio) => radio.textContent)).toEqual(['Irrégularités', 'Jamais venu'])
+    expect(screen.getByRole('radio', { name: 'Irrégularités' }).getAttribute('aria-checked')).toBe('true')
+    // Irrégularités : jamais les personnes sans aucun pointage.
     expect(screen.queryByText('SANS POINTAGE')).toBeNull()
-    expect(screen.getAllByText('NGANTCHA ALAIN').length).toBeGreaterThan(0)
+    expect(screen.getByText(/qui ont pointé au moins une fois sur la période/)).toBeTruthy()
   })
 
   it('rapports rapides : PDF mensuels des quatre écoles et catégories, avec entretien séparé selon les données', async () => {
@@ -137,16 +145,22 @@ describe('Module Rapports : observations de la pointeuse', () => {
     await screen.findAllByText('JOHN DOE')
     fireEvent.click(screen.getByRole('button', { name: 'Rapport rapide · toutes les écoles : Irrégularité' }))
     const dialog = await screen.findByRole('dialog', { name: 'Rapports PDF · irrégularités · toutes les écoles' })
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Générer l’aperçu' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Lire la pointeuse et générer l’aperçu' }))
     const picker = await within(dialog).findByRole('combobox', { name: /Rapport à visualiser/ })
     const quickUrls = urls().filter((url) => url.startsWith('/api/rh/reports/observations/?school='))
-    expect(quickUrls).toHaveLength(17)
+    // 1 (vue) + 18 (mois : 4 catégories standard par école, plus Aide à NCBS/NCIIBS) + 18 (rapports).
+    expect(quickUrls).toHaveLength(37)
+    expect(fetchMock.mock.calls.some(([url]) => url === '/api/rh/reports/punch-clock/refresh/')).toBe(true)
     expect(quickUrls).toContain('/api/rh/reports/observations/?school=NCIL&personnelType=collaborator&month=2026-10')
     expect(quickUrls).toContain('/api/rh/reports/observations/?school=NCILII&personnelType=administration&month=2026-10')
     expect(quickUrls).toContain('/api/rh/reports/observations/?school=NCBS&personnelType=driver&month=2026-10')
     expect(quickUrls).toContain('/api/rh/reports/observations/?school=NCIIBS&personnelType=cleaning&month=2026-10')
+    expect(quickUrls).toContain('/api/rh/reports/observations/?school=NCBS&personnelType=aide&month=2026-10')
+    expect(quickUrls).toContain('/api/rh/reports/observations/?school=NCIIBS&personnelType=aide&month=2026-10')
+    expect(quickUrls).not.toContain('/api/rh/reports/observations/?school=NCIL&personnelType=aide')
     expect(picker.options).toContainEqual(expect.objectContaining({ textContent: expect.stringMatching(/NCIL2 ·/) }))
     expect(picker.options).toContainEqual(expect.objectContaining({ textContent: expect.stringMatching(/NC2BS ·/) }))
+    // Entretien séparé permanent / vacataire à NCIL et NCIL2 seulement (NCBS, NC2BS : sans statut).
     expect(picker.options).toHaveLength(20)
     const pdfButtons = within(dialog).getAllByRole('button', { name: /PDF séparé ·/ })
     expect(pdfButtons).toHaveLength(4)
@@ -175,11 +189,16 @@ describe('Module Rapports : observations de la pointeuse', () => {
     fireEvent.click(september)
     const week = within(dialog).getByRole('checkbox', { name: '28/09/2026 – 04/10/2026' })
     fireEvent.click(week)
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Générer l’aperçu' }))
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Lire la pointeuse et générer l’aperçu' }))
     await within(dialog).findByRole('button', { name: 'Imprimer / enregistrer en PDF' })
     expect(urls()).toContain('/api/rh/reports/observations/?school=NCIL&personnelType=collaborator&months=2026-09%2C2026-10')
     expect(within(dialog).getByRole('checkbox', { name: '28/09/2026 – 04/10/2026' }).checked).toBe(true)
     expect(within(dialog).queryByText('COMPTABLE TEST')).toBeNull()
+    // La pointeuse est relue (mois choisis) avant le rapport.
+    const read = fetchMock.mock.calls.find(([url]) => url === '/api/rh/reports/punch-clock/refresh/')
+    expect(JSON.parse(read[1].body)).toEqual({ months: ['2026-09', '2026-10'] })
+    expect(within(dialog).getByText(/Pointeuse NCSS lue le/)).toBeTruthy()
+    // Retirée de la pointeuse : exclue.
     expect(within(dialog).queryByText('HONBA JOSPIN')).toBeNull()
     expect(within(dialog).getAllByText('NGANTCHA ALAIN').length).toBeGreaterThan(0)
     printed.length = 0
@@ -283,32 +302,6 @@ describe('Module Rapports : observations de la pointeuse', () => {
     expect(screen.queryByText('JOHN DOE')).toBeNull()
   })
 
-  it('filtre global : tous les collaborateurs, y compris sans irrégularité', async () => {
-    render(<ReportsView language="fr" school="NCIL" />)
-    await screen.findAllByText('JOHN DOE')
-    validateTitle()
-    fireEvent.click(screen.getByRole('radio', { name: 'Tout le personnel' }))
-    expect(await screen.findByText('COMPTABLE TEST')).toBeTruthy()
-    expect(screen.queryByText('SANS POINTAGE')).toBeNull()
-    expect(within(table()).getAllByRole('row')).toHaveLength(6)
-    expect(screen.getByText('Présent')).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Visualiser' }).disabled).toBe(true)
-    validateTitle()
-    expect(screen.getByRole('button', { name: 'Visualiser' }).disabled).toBe(false)
-  })
-
-  it.each([
-    ['administration', 'AGENT ADMIN SANS IRREGULARITE', 1],
-    ['driver', 'CHAUFFEUR DEUX', 2],
-    ['cleaning', 'NETTOYEUR DEUX', 2],
-  ])('filtre global actif pour la catégorie %s', async (personnelType, staffName, noObservationRows) => {
-    window.localStorage.setItem('ncil-personnel-type', personnelType)
-    render(<ReportsView language="fr" school="NCIL" />)
-    fireEvent.click(await screen.findByRole('radio', { name: 'Tout le personnel' }))
-    expect(await screen.findByText(staffName)).toBeTruthy()
-    expect(await screen.findAllByText('Aucune irrégularité retenue')).toHaveLength(noObservationRows)
-  })
-
   it('recherche et mois', async () => {
     render(<ReportsView language="fr" school="NCIL" />)
     await screen.findAllByText('JOHN DOE')
@@ -321,7 +314,7 @@ describe('Module Rapports : observations de la pointeuse', () => {
     const preview = screen.getByRole('dialog', { name: 'Aperçu du rapport' })
     expect(within(preview).getByRole('group', { name: 'Période du rapport' })).toBeTruthy()
     expect(screen.queryByRole('group', { name: 'Mois à analyser' })).toBeNull()
-    fireEvent.click(within(preview).getByRole('checkbox', { name: '2026-09' }))
+    fireEvent.click(within(preview).getByRole('checkbox', { name: 'septembre 2026' }))
     await waitFor(() => {
       const request = urls().find((url) => url.includes('months='))
       expect(new URL(request, 'http://localhost').searchParams.get('months')).toBe('2026-09,2026-10')
@@ -333,7 +326,7 @@ describe('Module Rapports : observations de la pointeuse', () => {
     await screen.findAllByText('JOHN DOE')
     validateTitle()
     fireEvent.click(screen.getByRole('button', { name: 'Visualiser' }))
-    fireEvent.click(screen.getByRole('checkbox', { name: '2026-09' }))
+    fireEvent.click(screen.getByRole('checkbox', { name: 'septembre 2026' }))
     await waitFor(() => {
       const request = urls().find((url) => url.includes('months='))
       expect(request).toBeTruthy()
@@ -355,7 +348,7 @@ describe('Module Rapports : observations de la pointeuse', () => {
     const preview = screen.getByRole('dialog', { name: 'Aperçu du rapport' })
     fireEvent.click(within(preview).getByRole('checkbox', { name: '05/10/2026 – 11/10/2026' }))
     expect(table().textContent).not.toContain('12/10')
-    expect(within(preview).getByRole('checkbox', { name: '2026-10' })).toBeTruthy()
+    expect(within(preview).getByRole('checkbox', { name: 'octobre 2026' })).toBeTruthy()
     expect(within(preview).getByRole('heading', { name: 'Jours spéciaux · 2026-10' })).toBeTruthy()
   })
 
@@ -385,10 +378,10 @@ describe('Module Rapports : observations de la pointeuse', () => {
     expect(screen.queryByText('JOHN DOE')).toBeNull()
   })
 
-  it('le service d’entretien est aussi disponible avec le filtre global', async () => {
+  it('le service d’entretien a aussi les deux filtres', async () => {
     window.localStorage.setItem('ncil-personnel-type', 'cleaning')
     render(<ReportsView language="fr" school="NCIL" />)
-    expect(await screen.findByRole('radio', { name: 'Tout le personnel' })).toBeTruthy()
+    expect(await screen.findByRole('radio', { name: 'Jamais venu' })).toBeTruthy()
   })
 
   it('plus d’export CSV : seul le PDF est proposé', async () => {
@@ -403,12 +396,11 @@ describe('Module Rapports : observations de la pointeuse', () => {
     expect(within(preview).getByRole('group', { name: 'Colonnes à afficher dans le PDF' })).toBeTruthy()
   })
 
-  it('filtre « Jamais pointé depuis le début du mois »', async () => {
+  it('filtre « Jamais venu » : personnes actuellement dans la pointeuse', async () => {
     render(<ReportsView language="fr" school="NCIL" />)
     await screen.findAllByText('JOHN DOE')
-    fireEvent.click(screen.getByRole('radio', { name: 'Jamais pointé depuis le début du mois' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Jamais venu' }))
     expect(names()).toEqual(['SANS POINTAGE'])
-    expect(screen.queryByText('HONBA JOSPIN')).toBeNull()
     expect(linesOf(people()[0])).toEqual([['SANS POINTAGET-04', 'Vacataire', 'Jamais pointé', 'Du 01/10/2026 au 30/10/2026', '—', 'Aucun', '—', '—', '—']])
     // Les filtres d'observation ne s'appliquent pas ici.
     expect(screen.queryByRole('button', { name: 'Absence · 1' })).toBeNull()
@@ -417,10 +409,10 @@ describe('Module Rapports : observations de la pointeuse', () => {
     printed.length = 0
     validateTitle('Jamais pointé en octobre')
     fireEvent.click(screen.getByRole('button', { name: 'PDF' }))
-    expect(printed[0]).toContain('Jamais pointé depuis le début du mois')
+    expect(printed[0]).toContain('Jamais venu · personnes actuellement dans la pointeuse')
     expect(printed[0]).toContain('SANS POINTAGE')
     expect(printed[0]).not.toContain('JOHN DOE')
-    fireEvent.click(screen.getByRole('radio', { name: 'Irrégularités uniquement' }))
+    fireEvent.click(screen.getByRole('radio', { name: 'Irrégularités' }))
     expect(names()).toEqual(['JOHN DOE', 'NGANTCHA ALAIN'])
   })
 
@@ -428,9 +420,9 @@ describe('Module Rapports : observations de la pointeuse', () => {
     render(<ReportsView language="fr" school="NCIL" />)
     await screen.findAllByText('JOHN DOE')
     validateTitle('Absences des permanents')
+    // Changer un filtre ne demande pas de revalider le titre.
     fireEvent.click(screen.getByRole('button', { name: 'Absence · 1' }))
-    expect(screen.getByRole('button', { name: 'Visualiser' }).disabled).toBe(true)
-    validateTitle('Absences des permanents')
+    expect(screen.getByRole('button', { name: 'Visualiser' }).disabled).toBe(false)
     fireEvent.click(screen.getByRole('button', { name: 'Visualiser' }))
 
     const preview = screen.getByRole('dialog', { name: 'Aperçu du rapport' })
@@ -463,33 +455,26 @@ describe('Titre du document : obligatoire et validé avant l’aperçu ou l’ex
     expect(screen.getByRole('status').textContent).toContain('Saisissez un titre puis validez-le')
   })
 
-  it('changer le titre ou un filtre (statut, recherche, mois, jour spécial) oblige à revalider', async () => {
+  it('seul un nouveau texte de titre oblige à revalider ; modifier la visualisation laisse imprimer', async () => {
     render(<ReportsView language="fr" school="NCIL" />)
     await screen.findAllByText('JOHN DOE')
-    const steps = [
-      () => fireEvent.change(screen.getByRole('textbox', { name: 'Titre du document' }), { target: { value: 'Titre modifié' } }),
-      () => fireEvent.click(screen.getByRole('radio', { name: 'Permanents' })),
-      () => fireEvent.change(screen.getByLabelText('Rechercher par nom ou code'), { target: { value: 't-01' } }),
-      () => {
-        fireEvent.click(screen.getByRole('button', { name: 'Visualiser' }))
-        fireEvent.click(screen.getByRole('checkbox', { name: '2026-09' }))
-      },
-      () => {
-        fireEvent.click(screen.getByRole('button', { name: 'Visualiser' }))
-        fireEvent.click(screen.getByRole('button', { name: /^05\/10\/2026|^05\/09\/2026/ }))
-      },
-    ]
-    for (const change of steps) {
-      validateTitle(screen.getByRole('textbox', { name: 'Titre du document' }).value.trim() || 'Rapport')
-      await waitFor(() => expect(blocked()).toBe(false))
-      expect(screen.getByRole('button', { name: 'Titre validé' })).toBeTruthy()
-      change()
-      const dialog = screen.queryByRole('dialog', { name: 'Aperçu du rapport' })
-      if (dialog) fireEvent.click(within(dialog).getByRole('button', { name: /Fermer l’aperçu/ }))
-      await waitFor(() => expect(blocked()).toBe(true))
-      expect(screen.getByRole('button', { name: 'Valider le titre' })).toBeTruthy()
-      await screen.findAllByRole('row')
-    }
+    validateTitle('Rapport')
+    fireEvent.click(screen.getByRole('radio', { name: 'Permanents' }))
+    fireEvent.change(screen.getByLabelText('Rechercher par nom ou code'), { target: { value: 't-01' } })
+    await waitFor(() => expect(blocked()).toBe(false))
+    // Dans la visualisation : mois, jour spécial, colonne modifiés -> PDF toujours possible.
+    fireEvent.click(screen.getByRole('button', { name: 'Visualiser' }))
+    const preview = screen.getByRole('dialog', { name: 'Aperçu du rapport' })
+    fireEvent.click(within(preview).getByRole('checkbox', { name: 'septembre 2026' }))
+    await screen.findAllByRole('row')
+    fireEvent.click(within(preview).getByRole('button', { name: /^05\/10\/2026|^05\/09\/2026/ }))
+    fireEvent.click(within(preview).getByRole('checkbox', { name: 'Code' }))
+    await waitFor(() => expect(within(preview).getByRole('button', { name: 'Télécharger le PDF' }).disabled).toBe(false))
+    fireEvent.click(within(preview).getByRole('button', { name: /Fermer l’aperçu/ }))
+    // Nouveau texte de titre : à revalider.
+    fireEvent.change(screen.getByRole('textbox', { name: 'Titre du document' }), { target: { value: 'Titre modifié' } })
+    expect(blocked()).toBe(true)
+    expect(screen.getByRole('button', { name: 'Valider le titre' })).toBeTruthy()
   })
 
   it('le titre apparaît dans l’aperçu et dans le PDF (titre du document et du fichier)', async () => {
@@ -620,26 +605,9 @@ describe('Document PDF du rapport', () => {
     expect(typeof options.onError).toBe('function')
   })
 
-  it('inclut le personnel sans irrégularité dans le PDF du filtre global', async () => {
-    const { buildReportHtml } = await import('../utils/reportPdf')
-    const { columnValue } = await import('../utils/reportColumns')
-    const person = {
-      key: 'T-03|no-observation', staffCode: 'T-03', name: 'COMPTABLE TEST', employment: 'vacataire',
-      workDays: [], noObservation: true, present: true, entries: [], typeCounts: [],
-    }
-    const html = buildReportHtml({
-      title: 'Tout le personnel', school: 'NCIL', typeLabel: 'Collaborateur',
-      month: '2026-10', groups: [person], withStatus: true, scope: 'all',
-    })
-    expect(html).toContain('Tout le personnel')
-    expect(html).toContain('COMPTABLE TEST')
-    expect(html).toContain('Présent')
-    expect(columnValue('observation', person)).toBe('Présent')
-    expect(columnValue('dates', person)).toBe('—')
-  })
 })
 
-describe('Aperçu : colonnes à afficher, puis « Actualiser la visualisation »', () => {
+describe('Aperçu : colonnes à afficher, appliquées tout de suite', () => {
   const openPreview = async () => {
     render(<ReportsView language="fr" school="NCIL" />)
     await screen.findAllByText('JOHN DOE')
@@ -656,19 +624,14 @@ describe('Aperçu : colonnes à afficher, puis « Actualiser la visualisation »
     expect(boxes.map((box) => box.closest('label').textContent)).toEqual(['Nom et prénom', 'Code', 'Statut', 'Nombre', 'Observation', 'Dates', 'Heure', 'Pointages', 'Suivi', 'Régularisation', 'Régularisé par'])
     expect(boxes.every((box) => box.checked)).toBe(true)
     expect(headers(preview)).toEqual(['Nom et prénom', 'Code', 'Statut', 'Nombre', 'Observation', 'Dates', 'Heure', 'Pointages', 'Suivi', 'Régularisation', 'Régularisé par'])
-    expect(within(preview).getByRole('button', { name: 'Actualiser la visualisation' }).disabled).toBe(true)
+    expect(within(preview).queryByRole('button', { name: 'Actualiser la visualisation' })).toBeNull()
   })
 
-  it('décocher « Code » : visible après actualisation ; téléchargement bloqué tant que ce n’est pas fait', async () => {
+  it('décocher « Code » : retiré tout de suite de l’aperçu, PDF disponible', async () => {
     const preview = await openPreview()
     fireEvent.click(within(preview).getByRole('checkbox', { name: 'Code' }))
-    // Pas encore appliqué : l'aperçu montre toujours Code, le PDF attend.
-    expect(headers(preview)).toContain('Code')
-    expect(within(preview).getByRole('status').textContent).toContain('cliquez sur « Actualiser la visualisation »')
-    expect(within(preview).getByRole('button', { name: 'Télécharger le PDF' }).disabled).toBe(true)
-    fireEvent.click(within(preview).getByRole('button', { name: 'Actualiser la visualisation' }))
     expect(headers(preview)).toEqual(['Nom et prénom', 'Statut', 'Nombre', 'Observation', 'Dates', 'Heure', 'Pointages', 'Suivi', 'Régularisation', 'Régularisé par'])
-    expect(within(preview).getByRole('status').textContent).toBe('Aperçu à jour · 10 colonne(s).')
+    expect(within(preview).getByText(/10 colonne\(s\) · l’aperçu et le PDF suivent vos choix/)).toBeTruthy()
     expect(within(preview).getByRole('button', { name: 'Télécharger le PDF' }).disabled).toBe(false)
   })
 
@@ -676,7 +639,6 @@ describe('Aperçu : colonnes à afficher, puis « Actualiser la visualisation »
     printed.length = 0
     const preview = await openPreview()
     for (const name of ['Code', 'Statut', 'Pointages', 'Suivi', 'Régularisation', 'Régularisé par']) fireEvent.click(within(preview).getByRole('checkbox', { name }))
-    fireEvent.click(within(preview).getByRole('button', { name: 'Actualiser la visualisation' }))
     expect(headers(preview)).toEqual(['Nom et prénom', 'Nombre', 'Observation', 'Dates', 'Heure'])
 
     fireEvent.click(within(preview).getByRole('button', { name: 'Télécharger le PDF' }))
@@ -686,11 +648,13 @@ describe('Aperçu : colonnes à afficher, puis « Actualiser la visualisation »
     expect(printed[0]).toContain('attendu 07:30')
   })
 
-  it('au moins une colonne : tout décocher bloque l’actualisation', async () => {
+  it('au moins une colonne : la dernière ne peut pas être décochée', async () => {
     const preview = await openPreview()
-    within(preview).getAllByRole('checkbox').forEach((box) => fireEvent.click(box))
-    expect(within(preview).getByRole('button', { name: 'Actualiser la visualisation' }).disabled).toBe(true)
-    expect(within(preview).getByRole('status').textContent).toBe('Cochez au moins une colonne.')
+    within(preview).getAllByRole('checkbox').filter((box) => box.closest('.rp-columns')).forEach((box) => fireEvent.click(box))
+    const left = within(within(preview).getByRole('group', { name: /Colonnes à afficher/ })).getAllByRole('checkbox').filter((box) => box.checked)
+    expect(left).toHaveLength(1)
+    expect(left[0].disabled).toBe(true)
+    expect(within(preview).getByRole('button', { name: 'Télécharger le PDF' }).disabled).toBe(false)
   })
 
   it('administration : pas de case « Statut »', async () => {

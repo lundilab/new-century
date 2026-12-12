@@ -96,15 +96,16 @@ class WeeklyReimportApiTests(ApiTestCase):
         listed = {(i['date'], i['status']) for i in self.client.get('/api/rh/irregularities/').json()['irregularities']}
         self.assertIn((MONDAY, 'JUSTIFIED'), listed)
 
-    def test_replace_mode_is_reserved_to_the_founder(self):
-        response = self.reimport({MONDAY: '07:25\n15:00'}, mode='replace')
-        self.assertEqual(response.status_code, 403)
-        self.assertEqual(WeeklyImport.objects.count(), 1)
-        self.client.force_login(self.make_user('fondateur', 'Fondateur'))
+    def test_replace_mode_allowed_to_founder_and_hr(self):
+        # Décision du 2026-12-01 : la DRH remplace un relevé entier comme le Fondateur.
+        self.client.force_login(self.make_user('drh-remplace', 'DRH'))
         response = self.reimport({MONDAY: '07:25\n15:00'}, mode='replace')
         self.assertEqual((response.status_code, response.json()['summary']['merge']['mode']), (201, 'replace'))
         days = {day['date']: day['scans'] for day in WeeklyImport.objects.get(status='active').rows[0]['days']}
         self.assertEqual(days[MONDAY], ['07:25', '15:00'])
+        self.client.force_login(self.make_user('fondateur', 'Fondateur'))
+        response = self.reimport({MONDAY: '07:30\n15:00'}, mode='replace')
+        self.assertEqual(response.status_code, 201)
 
     def test_invalid_mode_and_first_import_has_no_merge(self):
         self.assertIsNone(self.first['summary']['merge'])

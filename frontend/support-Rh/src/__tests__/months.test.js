@@ -12,3 +12,16 @@ describe('mois global (en-tête)', () => {
     expect(monthLabel('')).toBe('')
   })
 })
+
+describe('Mois global : toujours les 12 derniers mois', () => {
+  it('recentMonths remonte 12 mois, en changeant d’année', async () => {
+    const { recentMonths, monthOptions } = await import('../utils/months')
+    const months = recentMonths('2026-12', 12)
+    expect(months).toHaveLength(12)
+    expect(months[0]).toBe('2026-12')
+    expect(months.at(-1)).toBe('2026-01')
+    expect(recentMonths('2026-02', 3)).toEqual(['2026-02', '2026-01', '2025-12'])
+    // Sans relevé chargé, le sélecteur propose quand même les mois passés.
+    expect(monthOptions('2026-12', recentMonths('2026-12', 12))).toContain('2026-10')
+  })
+})

@@ -17,6 +17,11 @@ class School(models.Model):
     source_system = models.CharField(max_length=20, blank=True)
     language = models.CharField(max_length=20, blank=True)
     level = models.CharField(max_length=20, blank=True)
+    salary_deduction_enabled = models.BooleanField(default=False)
+    salary_prorata_enabled = models.BooleanField(default=True)
+    salary_arrears_enabled = models.BooleanField(default=True)
+    salary_absence_divisor = models.PositiveIntegerField(null=True, blank=True)
+    salary_absence_divisors = models.JSONField(default=dict, blank=True)
 
     class Meta:
         ordering = ['code']
@@ -55,6 +60,7 @@ EMPLOYMENT_CHOICES = [
 
 PERSONNEL_TYPE_CHOICES = [
     ('collaborator', 'Collaborateur'),
+    ('aide', 'Aide'),
     ('administration', 'Administration'),
     ('driver', 'Personnel chauffeur'),
     ('cleaning', 'Service d’entretien'),
@@ -74,12 +80,16 @@ class Staff(models.Model):
     subject = models.CharField(max_length=120, blank=True)
     personnel_type = models.CharField(max_length=20, choices=PERSONNEL_TYPE_CHOICES, default='collaborator')
     is_active = models.BooleanField(default=True)
+    is_hidden = models.BooleanField(default=False)
     user = models.OneToOneField(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='staff_profile')
     # Statut actuel (copie du dernier StaffEmploymentChange) ; vacataire par defaut,
     # la DRH passe un collaborateur en permanent en cochant ses jours.
     employment_type = models.CharField(max_length=12, choices=EMPLOYMENT_CHOICES, default='vacataire')
     # Jours contractuels actuels d'un permanent (ex. ["lundi", "mercredi", "jeudi"]).
     work_days = models.JSONField(default=list, blank=True)
+    # Numéro de compte bancaire (paie) : verrouillé une fois saisi ; le Fondateur
+    # et la DRH le déverrouillent pour corriger (StaffBankAccountChange).
+    bank_account = models.CharField(max_length=64, blank=True, default='')
 
     class Meta:
         ordering = ['name']
@@ -203,6 +213,8 @@ class WeeklyImport(models.Model):
         ]
         indexes = [
             models.Index(fields=['-week_start'], name='weekly_week_start_idx'),
+            # Années d'utilisation : listes de mois et relevés actifs d'un mois.
+            models.Index(fields=['status', 'month'], name='weekly_status_month_idx'),
         ]
 
     def __str__(self):
@@ -299,11 +311,26 @@ class AttendanceCorrection(models.Model):
 
 
 class PunctualityPolicy(models.Model):
+    """Définition du retard : heure de début de journée + délai de grâce.
+
+    Règles en cascade (décision du 2026-12-01) : école + catégorie, sinon
+    école (toutes catégories, personnel_type vide), sinon règle générale
+    (school vide). Voir resolver().
+    """
+
     school = models.ForeignKey(School, null=True, blank=True, on_delete=models.SET_NULL, related_name='policies')
+    # '' = toutes les catégories de l'école (ou règle générale si school est vide).
+    personnel_type = models.CharField(max_length=20, blank=True, default='')
     standard_start = models.TimeField(default=time(8, 0))
     # Tolerance apres le debut de chaque cours (regle validee : 10 min).
     late_grace_minutes = models.PositiveSmallIntegerField(default=10)
     late_threshold_minutes = models.PositiveSmallIntegerField(default=0)
+    # Vacataires (enseignants avec emploi du temps) : arrivée attendue N minutes
+    # AVANT le début de leur 1er cours (ex. 10 -> 09:50 pour un cours à 10:00).
+    lesson_lead_minutes = models.PositiveSmallIntegerField(default=0)
+    # Permanents (enseignants avec emploi du temps) : heure d'arrivée fixe
+    # (standard_start, ex. 07:10) au lieu du début de leur 1er cours.
+    permanent_fixed_start = models.BooleanField(default=False)
     effective_from = models.DateField(default=date.today)
     version = models.PositiveIntegerField(default=1)
     updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL)
@@ -319,7 +346,37 @@ class PunctualityPolicy(models.Model):
         Point d'acces unique : import, irregularites, ponctualite et rapports
         appliquent toujours le meme delai de grace.
         """
-        return cls.objects.order_by('pk').first() or cls.objects.create()
+        return (cls.objects.filter(school__isnull=True, personnel_type='').order_by('pk').first()
+                or cls.objects.create())
+
+    @property
+    def grace(self):
+        """Délai de grâce transmis aux moteurs, avec l'avance avant le cours."""
+        from .attendance_analysis import LessonGrace
+
+        fixed = (self.standard_start.hour * 60 + self.standard_start.minute) if self.permanent_fixed_start else None
+        return LessonGrace(self.late_grace_minutes, lead=self.lesson_lead_minutes, permanent_start=fixed)
+
+    @classmethod
+    def resolver(cls):
+        """Fonction (école, catégorie) -> règle applicable, toutes règles lues une fois.
+
+        Ordre : école + catégorie, école (toutes catégories), règle générale.
+        """
+        from .schools import canonical_school_code
+
+        rules = {(rule.school.code if rule.school_id else '', rule.personnel_type): rule
+                 for rule in cls.objects.select_related('school')}
+        default = rules.get(('', '')) or cls.current()
+
+        def resolve(school_code='', personnel_type=''):
+            code = canonical_school_code(school_code or '')
+            return rules.get((code, personnel_type or '')) or rules.get((code, '')) or default
+        return resolve
+
+    @classmethod
+    def for_scope(cls, school_code='', personnel_type=''):
+        return cls.resolver()(school_code, personnel_type)
 
 
 class Bonus(models.Model):
@@ -364,14 +421,86 @@ class StaffBonus(models.Model):
         return f'{self.staff_member} · {self.title} · {self.amount}'
 
 
+class DefaultSalary(models.Model):
+    """Salaire mensuel par défaut d'une catégorie dans une école (2026-12-01).
+
+    Il pré-remplit automatiquement le salaire fixe du mois de chaque personne
+    de la catégorie ; le montant reste modifiable pour chaque personne et
+    chaque mois (MonthlySalary). Remplace la notion de grade.
+    """
+
+    school = models.ForeignKey(School, on_delete=models.CASCADE, related_name='default_salaries')
+    personnel_type = models.CharField(max_length=20, choices=PERSONNEL_TYPE_CHOICES)
+    # Statut (2026-12-01) : 'permanent' / 'vacataire' (« vacant » pour l'entretien)
+    # là où il existe (NCIL, NCILII) ; '' sinon (administration, chauffeurs, NCBS…).
+    employment = models.CharField(max_length=12, blank=True, default='')
+    # Montant : salaire MENSUEL pour un salaire fixe, TAUX HORAIRE pour une
+    # personne payée à l'heure (vacataire de NCIL/NCILII, personnel de NCBS/NCIIBS).
+    amount = models.DecimalField(max_digits=12, decimal_places=2, validators=[MinValueValidator(0)])
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['school__code', 'personnel_type', 'employment']
+        constraints = [
+            models.UniqueConstraint(fields=['school', 'personnel_type', 'employment'], name='uniq_default_salary_school_type_status'),
+        ]
+
+    def __str__(self):
+        return f'{self.school.code} · {self.personnel_type} · {self.employment or "-"} · {self.amount}'
+
+
+class StaffBankAccountChange(models.Model):
+    """Historique des numéros de compte bancaire (ajout ou correction)."""
+
+    staff = models.ForeignKey(Staff, on_delete=models.CASCADE, related_name='bank_account_changes')
+    previous_account = models.CharField(max_length=64, blank=True, default='')
+    account = models.CharField(max_length=64, blank=True, default='')
+    changed_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    changed_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-changed_at']
+
+    def __str__(self):
+        return f'{self.staff} · {self.previous_account or "-"} -> {self.account or "-"}'
+
+
+class SalaryArrears(models.Model):
+    """Arriérés versés avec la paie d'un mois : s'ajoutent au salaire du mois
+    (total à payer = salaire + arriérés). Saisis par personne et par mois."""
+
+    staff = models.ForeignKey(Staff, on_delete=models.PROTECT, related_name='salary_arrears')
+    month = models.CharField(max_length=7)
+    amount = models.DecimalField(max_digits=12, decimal_places=2, validators=[MinValueValidator(0)])
+    reason = models.CharField(max_length=300, blank=True, default='')
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['month', 'staff__name']
+        constraints = [models.UniqueConstraint(fields=['staff', 'month'], name='uniq_staff_month_arrears')]
+        indexes = [models.Index(fields=['month', 'staff'], name='arrears_month_staff_idx')]
+
+    def __str__(self):
+        return f'{self.staff} · {self.month} · {self.amount}'
+
+
 class MonthlySalary(models.Model):
     """Montant de paie mensuel enregistré pour un collaborateur."""
 
     staff = models.ForeignKey(Staff, on_delete=models.PROTECT, related_name='monthly_salaries')
     month = models.CharField(max_length=7)
     amount = models.DecimalField(max_digits=12, decimal_places=2, validators=[MinValueValidator(0)])
+    base_amount = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
     reason = models.CharField(max_length=500, blank=True)
-    worked_hours = models.PositiveIntegerField(null=True, blank=True)
+    # Montant issu du salaire par défaut de la catégorie (et non saisi à la main) :
+    # il n'est pas figé, il suit le salaire par défaut actuel (2026-12-01).
+    from_default = models.BooleanField(default=False)
+    # Heures payées : séances de cours (NCIL, NCILII) ou ancien calcul horaire
+    # de présence pointée (NCBS, NCIIBS : 8 h 45 = 8.75).
+    worked_hours = models.DecimalField(max_digits=7, decimal_places=2, null=True, blank=True,
+                                       validators=[MinValueValidator(0)])
     approved_at = models.DateTimeField(null=True, blank=True)
     updated_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name='+',

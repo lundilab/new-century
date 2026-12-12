@@ -11,6 +11,7 @@ import {
   Search,
   ShieldCheck,
   Upload,
+  UsersRound,
   X,
   Undo2,
   RefreshCw,
@@ -23,14 +24,16 @@ import { useShowMore } from './hooks/useShowMore'
 import { notify, notifyError, notifySuccess } from './utils/notify'
 import { overtimeLabel } from './utils/employment'
 import { apiGet, apiSend } from './api/client'
-import { PERSONNEL_TYPES, personnelTypeLabel, readStoredPersonnelType, storePersonnelType } from './utils/personnelTypes'
+import { personnelTypesForSchool, personnelTypeLabel, readStoredPersonnelType, storePersonnelType } from './utils/personnelTypes'
 import { countIrregularPeople } from './utils/irregularities'
+import { LoadingProgress } from './components/LoadingProgress'
 
 const notifyInfo = (text) => notify(text, 'info')
 
 const ACCEPTED_FILES = '.xlsx,.xls,.xlsm,.csv,.ods'
 const PERSONNEL_TYPE_ICONS = {
   collaborator: Check,
+  aide: UsersRound,
   administration: ShieldCheck,
   driver: Bus,
   cleaning: Sparkles,
@@ -85,7 +88,7 @@ function SchoolStep({ fr, schools, imports, school, personnelType, month, onScho
   )
 }
 
-function PersonnelTypeStep({ fr, imports, personnelType, onPersonnelType }) {
+function PersonnelTypeStep({ fr, school, imports, personnelType, onPersonnelType }) {
   return (
     <section className="panel overview-panel overview-type-panel">
       <div className="panel-heading">
@@ -95,7 +98,7 @@ function PersonnelTypeStep({ fr, imports, personnelType, onPersonnelType }) {
         </div>
       </div>
       <div className="overview-type-grid" role="radiogroup" aria-label={fr ? 'Type de personnel' : 'Personnel type'}>
-        {PERSONNEL_TYPES.map(({ value }) => {
+        {personnelTypesForSchool(school).map(({ value }) => {
           const Icon = PERSONNEL_TYPE_ICONS[value]
           const cases = countIrregularPeople(imports.filter((item) => (item.personnelType || 'collaborator') === value))
           const active = personnelType === value
@@ -104,6 +107,7 @@ function PersonnelTypeStep({ fr, imports, personnelType, onPersonnelType }) {
               key={value}
               type="button"
               role="radio"
+              aria-label={value === 'aide' ? personnelTypeLabel(value, fr) : undefined}
               aria-checked={active}
               className={`overview-type-card overview-type-${value} ${active ? 'overview-type-active' : ''}`}
               onClick={() => onPersonnelType(value)}
@@ -146,11 +150,12 @@ function ImportStep({ fr, school, fileSchool, onSwitchSchool, canImport, canRepl
         <div className="overview-sync" role="group" aria-label={fr ? 'Synchroniser la pointeuse NCSS' : 'Sync NCSS attendance'}>
           <p className="overview-sync-note">{fr ? `Pointeuse NCSS · mois ${syncMonth} (mois global choisi dans l’en-tête), tous les pointages du jour (arrivée et départ). La pointeuse fait foi : le mois est remplacé, les justifications sont conservées.` : `NCSS · month ${syncMonth}, every punch of the day. NCSS is the reference: the month is replaced, justifications are kept.`}</p>
           <button className="primary-button" type="button" disabled={!canImport || Boolean(syncing)} onClick={() => onSync({})}>
-            <RefreshCw size={15} className={syncing === 'all' ? 'spin' : ''} />{syncing === 'all' ? (fr ? 'Synchronisation de toutes les écoles…' : 'Syncing all schools…') : (fr ? `Tout synchroniser · 4 écoles, 4 catégories · ${syncMonth}` : `Sync everything · 4 schools, 4 categories · ${syncMonth}`)}
+            <RefreshCw size={15} className={syncing === 'all' ? 'spin' : ''} />{syncing === 'all' ? (fr ? 'Synchronisation de toutes les écoles…' : 'Syncing all schools…') : (fr ? `Tout synchroniser · 4 écoles, catégories configurées · ${syncMonth}` : `Sync everything · 4 schools, configured categories · ${syncMonth}`)}
           </button>
           <button className="secondary-button" type="button" disabled={!canImport || !school || Boolean(syncing)} onClick={() => onSync({ ecole: school, personnelType })}>
             <RefreshCw size={15} className={syncing === 'school' ? 'spin' : ''} />{syncing === 'school' ? (fr ? 'Synchronisation…' : 'Syncing…') : (fr ? `Synchroniser ${school || '—'} · ${typeLabel} · ${syncMonth}` : `Sync ${school || '—'} · ${typeLabel} · ${syncMonth}`)}
           </button>
+          {syncing && <LoadingProgress fr={fr} className="w-full" label={syncing === 'all' ? (fr ? 'Lecture de la pointeuse NCSS · 4 écoles, catégories configurées…' : 'Reading NCSS · 4 schools, configured categories…') : (fr ? `Lecture de la pointeuse NCSS · ${school} · ${typeLabel}…` : `Reading NCSS · ${school}…`)} estimatedSeconds={syncing === 'all' ? 35 : 12} />}
         </div>
         <button className="secondary-button" type="button" disabled={disabled} onClick={onOpen}>
           <Upload size={15} />{fr ? 'Importer un fichier' : 'Import a file'}
@@ -194,7 +199,7 @@ function ImportStep({ fr, school, fileSchool, onSwitchSchool, canImport, canRepl
               {canReplace && (
                 <label className="timetable-check">
                   <input type="checkbox" checked={replaceAll} onChange={(event) => onReplaceAll(event.target.checked)} />
-                  <span>{fr ? 'Même fichier : remplacer tout le mois (Fondateur)' : 'Same file: replace the whole month (Founder)'}</span>
+                  <span>{fr ? 'Même fichier : remplacer tout le mois (Fondateur, DRH)' : 'Same file: replace the whole month (Founder, HR)'}</span>
                 </label>
               )}
             </div>
@@ -448,6 +453,10 @@ export function OverviewPipeline({ language, canImport, canReplace = false, scho
     else {
       setLocalSchool(code)
       storeSchool(code)
+      if (!personnelTypesForSchool(code).some((item) => item.value === personnelType)) {
+        setLocalPersonnelType('collaborator')
+        storePersonnelType('collaborator')
+      }
     }
     setSummary(null)
     setReport(null)
@@ -595,6 +604,7 @@ export function OverviewPipeline({ language, canImport, canReplace = false, scho
       <SchoolStep fr={fr} schools={schoolList} imports={imports} school={school} personnelType={personnelType} month={selectedAnalysisMonth} onSchool={chooseSchool} />
       {school && <PersonnelTypeStep
         fr={fr}
+        school={school}
         imports={monthImports}
         personnelType={personnelType}
         onPersonnelType={(value) => {

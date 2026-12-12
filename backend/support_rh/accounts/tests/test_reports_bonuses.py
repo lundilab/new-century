@@ -6,9 +6,18 @@ Octobre 2026 : semaine 2 = lun 5 -> dim 11, semaine 3 = lun 12 -> dim 18.
 from datetime import date
 from decimal import Decimal
 
+from django.utils import timezone
+
 from accounts.models import (
-    AttendanceCorrection, DecisionLog, MonthlySalary, MonthlySalaryRevision,
-    StaffBonus, StaffPayrollRate, StaffPayrollRateRevision, WeeklyImport, WeeklyReport,
+    AttendanceCorrection,
+    DecisionLog,
+    MonthlySalary,
+    MonthlySalaryRevision,
+    StaffBonus,
+    StaffPayrollRate,
+    StaffPayrollRateRevision,
+    WeeklyImport,
+    WeeklyReport,
 )
 
 from .helpers import MONDAY, TUESDAY, ApiTestCase, month_row
@@ -197,8 +206,8 @@ class PunctualityRankingDetailsTests(ApiTestCase):
         self.assertEqual(data['teacher']['id'], 'ngantcha alain')
 
     def test_policy_grace_only_update_keeps_start_time(self):
-        response = self.api('patch', '/api/rh/punctuality-policy/', {'graceMinutes': 15})
-        self.assertEqual(response.json(), {'standardStart': '08:00', 'graceMinutes': 15})
+        data = self.api('patch', '/api/rh/punctuality-policy/', {'graceMinutes': 15}).json()
+        self.assertEqual({key: data[key] for key in ('standardStart', 'graceMinutes')}, {'standardStart': '08:00', 'graceMinutes': 15})
 
 
 class MonthlySalaryTests(ApiTestCase):
@@ -355,7 +364,8 @@ class MonthlySalaryTests(ApiTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()['validated'], 2)
         permanent_salary = MonthlySalary.objects.get(staff=self.permanent, month='2026-10')
-        self.assertEqual((permanent_salary.amount, permanent_salary.worked_hours), (Decimal('325000.00'), None))
+        self.assertEqual((permanent_salary.amount, permanent_salary.base_amount, permanent_salary.worked_hours),
+                         (Decimal('0.00'), Decimal('325000.00'), None))
         self.assertIsNotNone(permanent_salary.approved_at)
         self.assertEqual(permanent_salary.approved_by, self.user)
         casual_salary = MonthlySalary.objects.get(staff=self.vacataire, month='2026-10')
@@ -410,17 +420,115 @@ class MonthlySalaryTests(ApiTestCase):
             'amount': '1700',
         }).status_code, 403)
 
-    def test_daily_presence_school_is_flagged_instead_of_using_a_course_rate(self):
-        self.make_staff('NCBS-01', 'Daily Presence Test', school='NCBS')
+    def test_changing_the_rate_after_approval_recalculates_the_salary(self):
+        # Bug du 2026-12-01 : un salaire validé restait figé après un changement de taux.
+        self.vacataire.name = 'NGANTCHA ALAIN'
+        self.vacataire.save(update_fields=['name'])
+        self.import_month([month_row('V-01', 'NGANTCHA ALAIN', {
+            '2026-10-05': '07:20\n12:00', '2026-10-12': '07:20\n12:00', '2026-10-19': '07:20\n12:00',
+        })])
+        self.api('post', '/api/rh/salary/rates/', {'staffCode': 'V-01', 'department': 'NCIL', 'effectiveFrom': '2026-10-01', 'amount': '1800'})
+        self.assertEqual(self.api('post', '/api/rh/salary/validate/', {
+            'department': 'NCIL', 'month': '2026-10', 'rows': [{'staffCode': 'V-01', 'amount': '5400', 'workedHours': 3}],
+        }).status_code, 200)
+        changed = self.api('post', '/api/rh/salary/rates/', {'staffCode': 'V-01', 'department': 'NCIL', 'effectiveFrom': '2026-10-01', 'amount': '2000'})
+        self.assertEqual(changed.json()['reopenedMonths'], ['2026-10'])
+        row = next(item for item in self.read().json()['rows'] if item['code'] == 'V-01')
+        self.assertFalse(row['salary']['approved'])
+        self.assertEqual(row['calculation']['amount'], '6000.00')
+        self.assertEqual(self.api('post', '/api/rh/salary/validate/', {
+            'department': 'NCIL', 'month': '2026-10', 'rows': [{'staffCode': 'V-01', 'amount': '6000', 'workedHours': 3}],
+        }).status_code, 200)
+        salary = MonthlySalary.objects.get(staff=self.vacataire, month='2026-10')
+        self.assertEqual((salary.amount, salary.approved_at is not None), (Decimal('6000.00'), True))
+
+    def test_approved_salary_flagged_when_calculation_changes(self):
+        self.vacataire.name = 'NGANTCHA ALAIN'
+        self.vacataire.save(update_fields=['name'])
+        self.import_month([month_row('V-01', 'NGANTCHA ALAIN', {'2026-10-05': '07:20\n12:00'})])
+        StaffPayrollRate.objects.create(staff=self.vacataire, effective_from=date(2026, 10, 1), amount=Decimal('2000'))
+        # Montant validé avant (ancien calcul) : signalé « à revalider ».
+        MonthlySalary.objects.create(staff=self.vacataire, month='2026-10', amount=Decimal('1700'),
+                                     worked_hours=Decimal('1'), approved_at=timezone.now())
+        row = next(item for item in self.read().json()['rows'] if item['code'] == 'V-01')
+        self.assertTrue(row['outdated'])
+
+    def test_ncbs_fixed_salary_adjusted_by_presence_divisor(self):
+        person = self.make_staff('NCBS-01', 'Daily Presence Test', school='NCBS')
+        school = self.school('NCBS')
+        school.salary_absence_divisor = 20
+        school.save(update_fields=['salary_absence_divisor'])
+
+        scans = {
+            f'2026-10-{day:02d}': '07:20' if day == 7 else '07:20\n12:00'
+            for day in range(1, 32)
+            if date(2026, 10, day).weekday() < 5 and day != 6
+        }
         self.import_month([
-            month_row('NCBS-01', 'Daily Presence Test', {MONDAY: '07:30\n15:00'}),
+            month_row('NCBS-01', 'Daily Presence Test', scans),
         ], department='NCBS')
+        MonthlySalary.objects.create(
+            staff=person,
+            month='2026-10',
+            amount=Decimal('200000'),
+            base_amount=Decimal('200000'),
+        )
 
-        data = self.client.get('/api/rh/salary/?department=NCBS&month=2026-10&personnelType=collaborator').json()
+        data = self.client.get(
+            '/api/rh/salary/?department=NCBS&month=2026-10&personnelType=collaborator'
+        ).json()
         row = next(item for item in data['rows'] if item['code'] == 'NCBS-01')
-        self.assertEqual(row['calculation']['problem'], 'daily_payroll_rule')
-        self.assertIn('règle de paie à définir', row['calculation']['message'])
 
+        self.assertFalse(row['hourly'])
+        self.assertEqual(row['employment'], '')
+        self.assertTrue(row['separateFixedSalary'])
+        self.assertIsNone(row['calculation'])
+        self.assertEqual(
+            (row['prorata']['expectedDays'],
+             row['prorata']['absentDays'],
+             row['prorata']['payableDays'],
+             row['prorata']['denominatorDays']),
+            (22, 1, 19, 20),
+        )
+        self.assertEqual(
+            (row['fixedAmount'], row['payableAmount'], data['salaryTotal']),
+            ('200000.00', '190000.00', '190000.00'),
+        )
+
+        sheet = self.client.get(
+            '/api/rh/salary/sheet/?department=NCBS&staffCode=NCBS-01&months=2026-10'
+        ).json()['months'][0]
+        self.assertEqual(sheet['formula']['type'], 'fixed')
+        self.assertIsNone(sheet['formula']['hours'])
+        self.assertIsNone(sheet['formula']['rate'])
+        self.assertEqual(sheet['formula']['baseAmount'], '200000.00')
+        self.assertEqual(
+            (sheet['formula']['expectedDays'],
+             sheet['formula']['absentDays'],
+             sheet['formula']['payableDays'],
+             sheet['formula']['denominatorDays']),
+            (22, 1, 19, 20),
+        )
+        self.assertIsNone(sheet['totals']['paidHours'])
+        self.assertEqual(sheet['amount'], '190000.00')
+
+        validated = self.api('post', '/api/rh/salary/validate/', {
+            'department': 'NCBS',
+            'month': '2026-10',
+            'rows': [{
+                'staffCode': 'NCBS-01',
+                'amount': '200000',
+                'workedHours': None,
+            }],
+        })
+        self.assertEqual(validated.status_code, 200)
+        self.assertEqual(validated.json()['validated'], 1)
+
+        salary = MonthlySalary.objects.get(staff=person, month='2026-10')
+        self.assertEqual(
+            (salary.base_amount, salary.amount, salary.worked_hours),
+            (Decimal('200000'), Decimal('190000'), None),
+        )
 
 class BonusBatchTests(ApiTestCase):
     def setUp(self):

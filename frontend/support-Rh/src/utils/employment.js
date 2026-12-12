@@ -10,8 +10,12 @@ export const WORK_DAYS = [
 const VACANT_TYPES = new Set(['cleaning'])
 export const isVacantCategory = (personnelType) => VACANT_TYPES.has(personnelType)
 
-/* Tout le monde est vacataire (vacant) par defaut (decision du 23/10/2026). */
+/* Statut affiché. Une personne SANS statut (valeur vide : administration et
+   chauffeurs hors NCIL / NCIL2, personnel de NCBS / NC2BS) n'est jamais
+   étiquetée « Vacataire » (correction du 2026-12-01) ; le défaut « vacataire »
+   du 23/10/2026 ne vaut que pour les catégories qui ont un statut. */
 export function employmentLabel(value, fr = true, personnelType = '') {
+  if (!value) return ''
   if (value === 'permanent') return 'Permanent'
   if (isVacantCategory(personnelType)) return fr ? 'Vacant' : 'Casual'
   return fr ? 'Vacataire' : 'Part-time'

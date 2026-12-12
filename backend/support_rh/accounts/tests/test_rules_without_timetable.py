@@ -4,7 +4,8 @@ Seuls les collaborateurs de NCIL et NCILII ont un emploi du temps. Ailleurs
 (collaborateurs de NCBS / NCIIBS, Administration, chauffeurs, entretien) :
 - permanent : attendu ses jours coches ;
 - vacataire (collaborateurs), Administration, chauffeurs : lundi -> vendredi ;
-- vacant du service d'entretien : jamais absent, controle s'il pointe ;
+- vacant du service d'entretien : jamais absent hors NCBS / NCIIBS ;
+- NCBS / NCIIBS : tout le personnel est attendu en semaine pour la paie fixe ;
 - retard : arrivee apres l'heure de la politique + delai de grace.
 """
 from datetime import time
@@ -51,6 +52,12 @@ class CollaboratorsWithoutTimetableTests(SimpleTestCase):
 
 class CleaningPermanentAndVacantTests(SimpleTestCase):
     rule = aa.daily_start_for('cleaning', POLICY, 'NCIL')
+
+    def test_noclock_cleaning_staff_are_expected_weekdays(self):
+        for school in ('NCBS', 'NC2BS'):
+            rule = aa.daily_start_for('cleaning', POLICY, school)
+            self.assertEqual(day(rule, [], {}, 'C', MONDAY, 'lundi')['status'], 'ABSENT')
+            self.assertEqual(day(rule, [], {}, 'C', SATURDAY, 'samedi')['status'], 'OFF')
 
     def test_permanent_expected_on_checked_days(self):
         self.assertEqual(day(self.rule, [], PERMANENT_MONDAY, 'P', MONDAY, 'lundi')['status'], 'ABSENT')

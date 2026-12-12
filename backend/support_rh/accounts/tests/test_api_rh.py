@@ -1,7 +1,9 @@
 """Modules RH : annuaire, departements, irregularites, ponctualite, primes."""
 from datetime import date
 
+from accounts.attendance_analysis import visible_report_rows
 from accounts.models import AttendanceCorrection, StaffBonus, WeeklyImport
+from accounts.views import _upsert_staff
 
 from .helpers import MONDAY, TUESDAY, ApiTestCase, month_row
 
@@ -33,6 +35,26 @@ class StaffDirectoryTests(ApiTestCase):
         self.assertEqual([s['code'] for s in data['staff']], ['MI-01', 'MI-02', 'MI-03'])
         self.assertEqual(data['classes'], ['1A', '2B'])
         self.assertEqual(data['staff'][0]['department'], 'NCIL')
+
+    def test_hidden_staff_is_excluded_from_directory_and_historical_rows(self):
+        hidden = self.make_staff('NC1-140', 'NGOEH MESAME DAMARISE')
+        hidden.is_hidden = True
+        hidden.save(update_fields=['is_hidden'])
+        _upsert_staff([('NC1-140', 'NGOEH MESAME DAMARISE')], hidden.school)
+        hidden.refresh_from_db()
+        self.assertFalse(hidden.is_active)
+
+        data = self.client.get('/api/rh/staff/').json()
+        self.assertNotIn('NC1-140', {person['code'] for person in data['staff']})
+        salaries = self.client.get('/api/rh/salary/?department=NCIL&month=2026-10').json()
+        self.assertNotIn('NC1-140', {person['code'] for person in salaries['rows']})
+
+        rows = [
+            {'code': 'NC1-140', 'name': 'NGOEH MESAME DAMARISE'},
+            {'code': 'MI-01', 'name': 'Alice Martin'},
+        ]
+        self.assertEqual(visible_report_rows(rows, self.school()), [rows[1]])
+        self.assertEqual(len(rows), 2)
 
     def test_filters(self):
         self.assertEqual(self.codes('?department=NCILII'), ['MI-03'])
@@ -195,9 +217,11 @@ class PunctualityApiTests(ApiTestCase):
         self.login_as('Fondateur')
 
     def test_policy_defaults_and_update(self):
-        self.assertEqual(self.client.get('/api/rh/punctuality-policy/').json(), {'standardStart': '08:00', 'graceMinutes': 10})
-        response = self.api('patch', '/api/rh/punctuality-policy/', {'standardStart': '07:30', 'graceMinutes': 10})
-        self.assertEqual(response.json(), {'standardStart': '07:30', 'graceMinutes': 10})
+        data = self.client.get('/api/rh/punctuality-policy/').json()
+        self.assertEqual({key: data[key] for key in ('standardStart', 'graceMinutes')}, {'standardStart': '08:00', 'graceMinutes': 10})
+        self.assertEqual(data['source'], 'general')
+        data = self.api('patch', '/api/rh/punctuality-policy/', {'standardStart': '07:30', 'graceMinutes': 10}).json()
+        self.assertEqual({key: data[key] for key in ('standardStart', 'graceMinutes')}, {'standardStart': '07:30', 'graceMinutes': 10})
 
     def test_policy_validation(self):
         for payload in (

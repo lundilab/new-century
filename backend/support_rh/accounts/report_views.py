@@ -96,6 +96,7 @@ def import_export(request, import_id):
     Feuille 3 : irregularites et decisions.
     """
     from .models import DecisionLog, WeeklyImport
+    from .attendance_analysis import visible_report_rows
 
     _, error = authenticated_role(request, module='reports')
     if error:
@@ -113,7 +114,10 @@ def import_export(request, import_id):
             status='active',
         ).first() or report
     computed = wr.compute_weeks(report)
-    dates = sorted({day['date'] for row in report.rows for day in row['days']})
+    rows = visible_report_rows(report.rows, report.school)
+    visible_codes = {row.get('code') for row in rows}
+    hidden_codes = {row.get('code') for row in report.rows} - visible_codes
+    dates = sorted({day['date'] for row in rows for day in row['days']})
     header = ['Staff Code', 'Name', *[value[5:] for value in dates]]
     status_by_code = {}
     for week in computed['weeks']:
@@ -122,14 +126,16 @@ def import_export(request, import_id):
                 status_by_code.setdefault(person['code'], {})[day['date']] = day['status']
     punches = []
     statuses = []
-    for row in report.rows:
+    for row in rows:
         days = {day['date']: day for day in row['days']}
         punches.append([row['code'], row['name'], *['\n'.join(days.get(value, {}).get('scans') or []) for value in dates]])
         staff_status = status_by_code.get(row['code'], {})
         statuses.append([row['code'], row['name'], *[STATUS_CODES.get(staff_status.get(value, 'OFF'), '') for value in dates]])
     irregularities = [item for week in computed['weeks'] for item in week['irregularities']]
     decisions = {}
-    for item in DecisionLog.objects.filter(weekly_import__school=report.school, weekly_import__month=report.month).select_related('decided_by'):
+    for item in DecisionLog.objects.filter(
+        weekly_import__school=report.school, weekly_import__month=report.month,
+    ).exclude(staff_code__in=hidden_codes).select_related('decided_by'):
         decisions[(item.staff_code, item.date.isoformat())] = item
     rows = []
     for item in sorted(irregularities, key=lambda value: (value['date'], value['staffName'])):

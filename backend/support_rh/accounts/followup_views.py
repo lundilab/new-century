@@ -32,11 +32,12 @@ def followup(request):
     period = request.GET.get('period', 'month').strip() or 'month'
     if period not in ('month', 'year'):
         return error_response('Période invalide (month ou year).', 400)
-    policy = PunctualityPolicy.current()
+    policy = PunctualityPolicy.for_scope(school.code, personnel_type)
     late_text = request.GET.get('lateMinutes', '').strip()
     if late_text and not (late_text.isdigit() and int(late_text) <= fu.MAX_LATE_MINUTES):
         return error_response(f'Délai de retard invalide : entre 0 et {fu.MAX_LATE_MINUTES} minutes.', 400)
-    late_minutes = int(late_text) if late_text else policy.late_grace_minutes
+    # Délai choisi dans le module (ou celui de la règle) + avance avant le cours de la règle.
+    late_minutes = aa.LessonGrace(int(late_text), lead=policy.lesson_lead_minutes) if late_text else policy.grace
 
     available = list(WeeklyImport.objects.filter(school=school, status='active', personnel_type=personnel_type)
                      .order_by('-month').values_list('month', flat=True).distinct())
@@ -84,7 +85,7 @@ def followup_person(request):
     """Vue globale d'une personne sur un mois (module Suivi).
 
     GET /api/rh/followup/person/?school=NCIL&personnelType=collaborator
-        &month=2026-10&staffCode=NC3-036&lateMinutes=15
+        &month=2026-10&staffCode=EXAMPLE-001&lateMinutes=15
 
     Identité (statut, école, matières, classes), pointages jour par jour,
     irrégularités observées avec la décision prise dans Irrégularités,
@@ -98,11 +99,11 @@ def followup_person(request):
     ctx, error = tv._context(request, module='followup')
     if error:
         return error
-    policy = PunctualityPolicy.current()
+    policy = PunctualityPolicy.for_scope(ctx['school'].code, ctx['personnelType'])
     late_text = request.GET.get('lateMinutes', '').strip()
     if late_text and not (late_text.isdigit() and int(late_text) <= fu.MAX_LATE_MINUTES):
         return error_response(f'Délai de retard invalide : entre 0 et {fu.MAX_LATE_MINUTES} minutes.', 400)
-    ctx['grace'] = int(late_text) if late_text else policy.late_grace_minutes
+    ctx['grace'] = (aa.LessonGrace(int(late_text), lead=policy.lesson_lead_minutes) if late_text else policy.grace)
     code = request.GET.get('staffCode', '').strip()
     teacher = next((item for item in ctx['teachers'] if item['row'] and item['row'].get('code') == code), None)
     school = ctx['school']
@@ -139,11 +140,13 @@ def followup_person(request):
         date_value = day['date']
         upcoming = day['status'] == 'UPCOMING'
         observations = []
-        if not upcoming and date_value in raw_days:
+        # Jour régularisé (justifié, excusé, « présent ») : aucune observation à rapporter.
+        regularized = aa.is_regularized((corrections.get(date_value) or (None,))[0])
+        if not upcoming and not regularized and date_value in raw_days:
             _evaluation, _status, _scans, found = obs.observations_for_day(
                 row, raw_days[date_value], lessons=profile['byDay'].get(day['day'], []) if day['day'] else [],
                 grace=ctx['grace'], employment=ctx['employment'], daily_start=ctx['dailyStart'],
-                personnel_type=ctx['personnelType'],
+                personnel_type=ctx['personnelType'], school=ctx['school'].code,
             )
             observations = [{'type': kind, 'time': time, 'detail': text} for kind, text, time in found]
         is_special = date_value in special

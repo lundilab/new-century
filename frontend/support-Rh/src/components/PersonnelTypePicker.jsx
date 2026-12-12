@@ -1,13 +1,13 @@
-import { Bus, Check, ShieldCheck, Sparkles } from 'lucide-react'
-import { PERSONNEL_TYPES, personnelTypeLabel } from '../utils/personnelTypes'
+import { Bus, Check, ShieldCheck, Sparkles, UsersRound } from 'lucide-react'
+import { personnelTypesForSchool, personnelTypeLabel } from '../utils/personnelTypes'
 
-const ICONS = { collaborator: Check, administration: ShieldCheck, driver: Bus, cleaning: Sparkles }
+const ICONS = { collaborator: Check, aide: UsersRound, administration: ShieldCheck, driver: Bus, cleaning: Sparkles }
 
 /* Choix de la catégorie de personnel (tuiles, avec effectif si counts est fourni). */
-export function PersonnelTypePicker({ fr, value, counts, onChange, label }) {
+export function PersonnelTypePicker({ fr, school, value, counts, onChange, label }) {
   return (
     <div className="overview-type-grid emp-category-grid" role="radiogroup" aria-label={label || (fr ? 'Catégorie du personnel' : 'Personnel category')}>
-      {PERSONNEL_TYPES.map(({ value: type }) => {
+      {personnelTypesForSchool(school).map(({ value: type }) => {
         const Icon = ICONS[type]
         const selected = value === type
         const count = counts ? counts[type] || 0 : null

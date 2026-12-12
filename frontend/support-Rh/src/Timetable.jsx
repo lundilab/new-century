@@ -7,7 +7,7 @@ import { notifyError, notifySuccess, runUndo } from './utils/notify'
 import { apiGet, apiSend } from './api/client'
 import { TimetableVersionsDialog } from './TimetableVersions'
 import { Modal } from './components/Modal'
-import { PERSONNEL_TYPES, personnelTypeLabel, readStoredPersonnelType, storePersonnelType } from './utils/personnelTypes'
+import { personnelTypesForSchool, personnelTypeLabel, readStoredPersonnelType, storePersonnelType } from './utils/personnelTypes'
 
 const DAY_ORDER = ['lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi']
 const DAY_LABELS = {
@@ -633,7 +633,7 @@ export function TimetableView({ language, canEdit, school = '', initialPersonnel
         <label className="filter-field tt-category-field">
           <span>{fr ? 'Type de personnel' : 'Personnel type'}</span>
           <select value={personnelType} onChange={(event) => changePersonnelType(event.target.value)}>
-            {PERSONNEL_TYPES.map(({ value }) => <option key={value} value={value}>{personnelTypeLabel(value, fr)}</option>)}
+            {personnelTypesForSchool(school).map(({ value }) => <option key={value} value={value}>{personnelTypeLabel(value, fr)}</option>)}
           </select>
         </label>
         <div className="tt-searches">

@@ -49,6 +49,7 @@ const STATUS_MESSAGES = {
 }
 const TECHNICAL_DETAIL = /<\/?[a-z!]|traceback|errno|exception|file "|\bat [\w.$]+\(|(?:^|[\s'"(])(?:\/[\w.-]+){2,}|[a-z]:\\|\bsql\b|psycopg|django|serveur|server|stack/i
 const MAX_MESSAGE_LENGTH = 300
+const GATEWAY_STATUSES = new Set([502, 503, 504])
 
 function preferredFrench() {
   try { return window.localStorage.getItem('ncil-language') !== 'en' } catch { return true }
@@ -85,8 +86,10 @@ export async function readResponse(response, { fr = preferredFrench(), fallback 
     throw new ApiError(statusMessage(response.status, fr), response.status)
   }
   if (!response.ok) {
+    // 502/503/504 : service externe indisponible (pointeuse NCSS...) ; son
+    // message métier est affiché s'il est sûr. 500 : toujours générique.
     const message = response.status >= 500
-      ? statusMessage(response.status, fr)
+      ? (GATEWAY_STATUSES.has(response.status) && safeServerMessage(data?.error)) || statusMessage(response.status, fr)
       : safeServerMessage(data?.error) || fallback || statusMessage(response.status, fr)
     throw new ApiError(message, response.status, data)
   }

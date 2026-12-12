@@ -6,10 +6,11 @@ import { WeekTabs } from './components/WeekTabs'
 import { useShowMore } from './hooks/useShowMore'
 import { defaultWeek, useWeeks } from './hooks/useWeeks'
 import { apiGet } from './api/client'
-import { PERSONNEL_TYPES, personnelTypeLabel } from './utils/personnelTypes'
+import { personnelTypesForSchool, personnelTypeLabel } from './utils/personnelTypes'
 import { MonthlyPointagesView } from './MonthlyPointages'
 import { monthOptions } from './utils/months'
 import { END_OF_DAY } from './utils/reportObservations'
+import { MonthOptions } from './components/MonthSelect'
 
 const EMPTY_ROWS = []
 const DAY_SHORT = ['Lun', 'Mar', 'Mer', 'Jeu', 'Ven', 'Sam', 'Dim']
@@ -225,8 +226,28 @@ export function AttendanceWeeksView({ language, school, initialMonth = '', initi
           <button type="button" className="secondary-button" onClick={() => setMonthlyMode(false)}>
             <ChevronLeft size={15} />{fr ? 'Vue par semaine' : 'Weekly view'}
           </button>
+          {school && (
+            <label className="flex items-center gap-2 text-xs font-semibold text-muted">
+              <span>{fr ? 'Catégorie' : 'Category'}</span>
+              <select
+                className="h-8 rounded-md border border-line bg-white px-2 text-xs text-ink"
+                aria-label={fr ? 'Catégorie' : 'Category'}
+                value={personnelType}
+                onChange={(event) => setPersonnelType(event.target.value)}
+              >
+                {personnelTypesForSchool(school).map(({ value }) => (
+                  <option key={value} value={value}>{personnelTypeLabel(value, fr)}</option>
+                ))}
+              </select>
+            </label>
+          )}
         </section>
-        <MonthlyPointagesView language={language} school={school} initialMonth={initialMonth} />
+        <MonthlyPointagesView
+          language={language}
+          school={school}
+          initialMonth={initialMonth}
+          personnelType={['NCBS', 'NCIIBS'].includes(school) ? personnelType : ''}
+        />
       </div>
     )
   }
@@ -242,14 +263,14 @@ export function AttendanceWeeksView({ language, school, initialMonth = '', initi
         {monthOptions(month, data?.months).length > 0 && (
           <label className="flex items-center gap-2 text-xs font-semibold text-muted"><span>{fr ? 'Mois' : 'Month'}</span>
             <select className="h-8 rounded-md border border-line bg-white px-2 text-xs text-ink" aria-label={fr ? 'Mois' : 'Month'} value={month || data.import?.month || ''} onChange={(event) => { setMonth(event.target.value); setSelected(null); setSelectedDay('') }}>
-              {monthOptions(month, data?.months).map((item) => <option key={item} value={item}>{item}</option>)}
+              <MonthOptions months={monthOptions(month, data?.months)} fr={fr} />
             </select>
           </label>
         )}
         {school && (
           <label className="flex items-center gap-2 text-xs font-semibold text-muted"><span>{fr ? 'Catégorie' : 'Category'}</span>
             <select className="h-8 rounded-md border border-line bg-white px-2 text-xs text-ink" aria-label={fr ? 'Catégorie' : 'Category'} value={personnelType} onChange={(event) => { setPersonnelType(event.target.value); setMonth(initialMonth); setSelected(null); setSelectedDay('') }}>
-              {PERSONNEL_TYPES.map(({ value }) => <option key={value} value={value}>{personnelTypeLabel(value, fr)}</option>)}
+              {personnelTypesForSchool(school).map(({ value }) => <option key={value} value={value}>{personnelTypeLabel(value, fr)}</option>)}
             </select>
           </label>
         )}

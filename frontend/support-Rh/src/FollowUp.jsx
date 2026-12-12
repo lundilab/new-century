@@ -12,6 +12,7 @@ import { OFFICIAL_DEPARTMENTS } from './utils/school'
 import { monthOptions } from './utils/months'
 import { printHtml } from './utils/timetablePrint'
 import { buildFollowUpSummaryHtml } from './utils/followUpPdf'
+import { MonthOptions } from './components/MonthSelect'
 
 /* Segments de l'évolution (jours attendus = 100 %), dans l'ordre d'empilement.
    Couleurs validées (daltonisme, séparation) ; libellés toujours affichés. */
@@ -251,7 +252,7 @@ export function FollowUpView({ language, schools, school, onSchool, initialMonth
     : (importedMonths.includes(specialMonth) ? specialMonth : importedMonths.at(-1) || '')
   const calendarDays = (data?.specialDays ?? []).filter((value) => value.startsWith(`${calendarMonth}-`))
   const staff = useMemo(() => data?.staff ?? [], [data])
-  const withStatus = hasEmploymentStatus(personnelType)
+  const withStatus = hasEmploymentStatus(personnelType, school)
   const typeLabel = personnelTypeLabel(personnelType, fr)
   const appliedLate = data?.lateMinutes ?? 10
   const counts = {
@@ -357,7 +358,7 @@ export function FollowUpView({ language, schools, school, onSchool, initialMonth
           {period === 'month' && monthOptions(month || data?.month, data?.months).length > 0 && (
             <label className="tc-month"><span>{fr ? 'Mois' : 'Month'}</span>
               <select value={month || data?.month || ''} onChange={(event) => { setMonth(event.target.value); setSelectedCode('') }}>
-                {monthOptions(month || data?.month, data?.months).map((item) => <option key={item} value={item}>{item}</option>)}
+                <MonthOptions months={monthOptions(month || data?.month, data?.months)} fr={fr} />
               </select>
             </label>
           )}
@@ -372,7 +373,7 @@ export function FollowUpView({ language, schools, school, onSchool, initialMonth
       </section>
 
       <section className="panel tc-categories">
-        <PersonnelTypePicker fr={fr} value={personnelType} onChange={chooseType} />
+        <PersonnelTypePicker fr={fr} school={school} value={personnelType} onChange={chooseType} />
       </section>
 
       <section className="panel fu-late-settings">

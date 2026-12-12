@@ -12,11 +12,11 @@ import logging
 from datetime import date
 
 from django.db import IntegrityError, OperationalError, transaction
-from django.db.models import Max
+from django.db.models import Max, Q
 
 from . import attendance_analysis as aa
 from .attendance_weeks import build_weeks
-from .models import AttendanceCorrection, DecisionLog, PunctualityPolicy, WeeklyImport, WeeklyReport
+from .models import AttendanceCorrection, DecisionLog, PunctualityPolicy, Staff, WeeklyImport, WeeklyReport
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +28,8 @@ STAFF_FIELDS = ('punchedDays', 'courseDays', 'attendedDays', 'absentDays', 'just
 
 def compute_weeks(report):
     """Semaines d'un releve actif (meme calcul que Pointages / Irregularites)."""
-    policy = PunctualityPolicy.current()
+    rows = aa.visible_report_rows(report.rows, report.school)
+    policy = PunctualityPolicy.for_scope(report.school.code, report.personnel_type)
     daily_start = aa.daily_start_for(report.personnel_type, policy, report.school.code)
     try:
         index = {} if daily_start else aa.build_timetable_index(report.school.code, report.personnel_type)
@@ -41,19 +42,19 @@ def compute_weeks(report):
     for item in AttendanceCorrection.objects.filter(weekly_import=report).select_related('staff_member', 'updated_by'):
         corrections.setdefault(item.staff_member.staff_code, {})[item.date.isoformat()] = (
             item.status, item.reason, item.pk, decision_author(item.updated_by, item.updated_by_role, item.updated_at))
-    cutoff = aa.evaluation_cutoff(report.rows)
-    from .employment import EMPLOYMENT_PERSONNEL_TYPES, load_report_employment
+    cutoff = aa.evaluation_cutoff(rows)
+    from .employment import has_employment_status, load_report_employment
 
     employment = load_report_employment(report)
     return {
         'index': index,
         'cutoff': cutoff,
-        'grace': policy.late_grace_minutes,
+        'grace': policy.grace,
         # Sans emploi du temps (pointeuse seule) : heure de debut, sinon None.
         'dailyStart': str(daily_start) if daily_start else None,
         'weeks': build_weeks(
-            report.rows, index, cutoff, policy.late_grace_minutes, corrections, employment,
-            include_employment_status=report.personnel_type in EMPLOYMENT_PERSONNEL_TYPES,
+            rows, index, cutoff, policy.grace, corrections, employment,
+            include_employment_status=has_employment_status(report.personnel_type, report.school.code),
             daily_start=daily_start,
         ),
     }
@@ -64,7 +65,9 @@ def is_closed(week, today):
 
 
 def _decisions(school, start, end):
-    return DecisionLog.objects.filter(school=school, date__gte=start, date__lte=end).select_related('decided_by')
+    return DecisionLog.objects.filter(
+        school=school, date__gte=start, date__lte=end,
+    ).exclude(staff_code__in=_inactive_codes(school)).select_related('decided_by')
 
 
 def _serialize_decision(item):
@@ -174,6 +177,17 @@ def pending_decisions(item):
 
 def serialize_report(item, versions=None, detail=False):
     payload = item.payload or {}
+    hidden_codes = _inactive_codes(item.school)
+    if detail:
+        payload = dict(payload)
+        payload['staff'] = [
+            person for person in payload.get('staff', [])
+            if person.get('code') not in hidden_codes
+        ]
+        payload['irregularities'] = [
+            entry for entry in payload.get('irregularities', [])
+            if entry.get('staffCode') not in hidden_codes
+        ]
     new_decisions = pending_decisions(item)
     data = {
         'id': item.pk,
@@ -196,3 +210,9 @@ def serialize_report(item, versions=None, detail=False):
     if detail:
         data['payload'] = payload
     return data
+
+
+def _inactive_codes(school):
+    return set(Staff.objects.filter(school=school).filter(
+        Q(is_active=False) | Q(is_hidden=True),
+    ).values_list('staff_code', flat=True))

@@ -22,6 +22,7 @@ from django.utils import timezone
 from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
+from .employment import display_employment
 from .login_names import accounts_with_login, internal_username, login_conflict, login_name_of, school_codes_of, set_login_name
 from .models import (
     AccountSecurity,
@@ -693,7 +694,7 @@ def departments(request):
 
     qs = scope_by_school(
         Department.objects.filter(code__in=DEPARTMENT_CODES).annotate(
-            active_staff=Count('staff', filter=Q(staff__is_active=True)),
+            active_staff=Count('staff', filter=Q(staff__is_active=True, staff__is_hidden=False)),
         ),
         request.user,
         'code',
@@ -704,7 +705,7 @@ def departments(request):
 def serialize_department(department):
     staff_count = getattr(department, 'active_staff', None)
     if staff_count is None:
-        staff_count = department.staff.filter(is_active=True).count()
+        staff_count = department.staff.filter(is_active=True, is_hidden=False).count()
     return {
         'code': department.code,
         'name': department.name,
@@ -753,7 +754,10 @@ def staff_directory(request):
     role, error = authenticated_role(request, module='collaborators')
     if error:
         return error
-    staff = scope_by_school(StaffMember.objects.select_related('school', 'user').filter(is_active=True), request.user)
+    staff = scope_by_school(
+        StaffMember.objects.select_related('school', 'user').filter(is_active=True, is_hidden=False),
+        request.user,
+    )
     department_code = canonical_school_code(request.GET.get('department', ''))
     personnel_type = request.GET.get('personnelType', '').strip()
     class_name = request.GET.get('class', '').strip()
@@ -787,7 +791,7 @@ def serialize_staff(person):
         'departmentName': person.school.name,
         'className': person.class_name,
         'subject': person.subject,
-        'employment': person.employment_type,
+        'employment': display_employment(person),
         'personnelType': person.personnel_type,
     }
 
@@ -848,9 +852,15 @@ def scan_values(value):
 
 @require_http_methods(['GET', 'POST'])
 def weekly_imports(request):
-    from .attendance_analysis import analyze_rows, daily_start_for, evaluation_cutoff
+    from .attendance_analysis import (
+        analyze_rows,
+        daily_start_for,
+        evaluation_cutoff,
+        is_regularized,
+        visible_report_rows,
+    )
     from .departments import DEPARTMENT_CODES, ensure_departments
-    from .employment import EMPLOYMENT_PERSONNEL_TYPES, load_employment
+    from .employment import has_employment_status, load_employment
     from .import_merge import merge_monthly_rows
 
     if request.method == 'GET':
@@ -881,12 +891,14 @@ def weekly_imports(request):
                 (correction.weekly_import_id, correction.staff_member.staff_code, correction.date.isoformat()): correction.status
                 for correction in AttendanceCorrection.objects.filter(weekly_import__in=page_reports).select_related('staff_member')
             }
-            policy = PunctualityPolicy.current()
+            policy_for = PunctualityPolicy.resolver()
             for report, serialized in zip(page_reports, serialized_imports, strict=True):
-                cutoff = evaluation_cutoff(report.rows) or ''
+                policy = policy_for(report.school.code, report.personnel_type)
+                report_rows = visible_report_rows(report.rows, report.school)
+                cutoff = evaluation_cutoff(report_rows) or ''
                 analysis = analyze_rows(
-                    report.rows,
-                    grace_minutes=policy.late_grace_minutes,
+                    report_rows,
+                    grace_minutes=policy.grace,
                     cutoff=cutoff,
                     school=report.school.code,
                     employment=load_report_employment(report),
@@ -908,10 +920,15 @@ def weekly_imports(request):
                     (item['staffCode'], item['date']) for item in analysis['irregularities']
                     if corrections.get((report.pk, item['staffCode'], item['date'])) == 'PRESENT'
                 }
+                # Irréguliers : jamais une irrégularité régularisée (justifiée, excusée, présent).
+                regularized = {
+                    (item['staffCode'], item['date']) for item in analysis['irregularities']
+                    if is_regularized(corrections.get((report.pk, item['staffCode'], item['date'])))
+                }
                 serialized['irregularStaff'] = sorted({
                     item['staffCode'] for item in analysis['irregularities']
                     if item['status'] in IRREGULAR_PERSON_STATUSES and item['staffCode']
-                    and (item['staffCode'], item['date']) not in cancelled
+                    and (item['staffCode'], item['date']) not in regularized
                 })
                 daily = analysis['dailySummary']
                 present = sum(entry['present'] for entry in daily) + sum(
@@ -1016,28 +1033,31 @@ def weekly_imports(request):
                         .filter(school=department, month=month, personnel_type=personnel_type, status='active').first())
             merge_info = None
             # La synchronisation NCSS (appel interne, jamais une requete HTTP) remplace le mois entier.
-            if previous and mode == 'replace' and role != 'Fondateur' and not getattr(request, 'ncss_sync', False):
-                return error_response('Seul le Fondateur peut remplacer un relevé entier ; les autres imports mettent à jour la semaine en cours.', 403)
+            # Remplacer tout le mois : Fondateur et DRH (décision du 2026-12-01).
+            if previous and mode == 'replace' and role not in REPLACE_REPORT_ROLES and not getattr(request, 'ncss_sync', False):
+                return error_response('Seuls le Fondateur et la DRH peuvent remplacer un relevé entier ; les autres imports mettent à jour la semaine en cours.', 403)
             if previous and mode == 'week':
                 normalized_rows, merge_info = merge_monthly_rows(previous.rows, normalized_rows)
             elif previous:
                 merge_info = {'mode': mode, 'updatedFrom': None, 'keptUntil': None, 'addedStaff': [], 'changedDays': None}
-            cutoff = evaluation_cutoff(normalized_rows)
+            report_rows = visible_report_rows(normalized_rows, department)
+            cutoff = evaluation_cutoff(report_rows)
             last_version = (WeeklyImport.objects.filter(school=department, month=month, personnel_type=personnel_type)
                             .order_by('-version').values_list('version', flat=True).first() or 0)
             _upsert_staff(staff_updates, department, personnel_type)
-            policy = PunctualityPolicy.current()
-            grace = policy.late_grace_minutes
+            policy = PunctualityPolicy.for_scope(department.code, personnel_type)
+            grace = policy.grace
             employment = (
                 load_employment(StaffMember.objects.filter(
                     staff_code__in=[row['code'] for row in normalized_rows],
                     school=department,
                     personnel_type=personnel_type,
                 ))
-                if personnel_type in EMPLOYMENT_PERSONNEL_TYPES else {}
+                if has_employment_status(personnel_type, department.code) else {}
             )
             analysis = analyze_rows(
-                normalized_rows, grace_minutes=grace, cutoff=cutoff or '', school=department.code,
+                report_rows, grace_minutes=grace,
+                cutoff=cutoff or '', school=department.code,
                 employment=employment, personnel_type=personnel_type,
                 daily_start=daily_start_for(personnel_type, policy, department.code),
             )
@@ -1047,7 +1067,7 @@ def weekly_imports(request):
                 'personnelType': personnel_type,
                 'month': week_start.strftime('%Y-%m'),
                 'filename': filename[:255],
-                'staffCount': len(normalized_rows),
+                'staffCount': len(report_rows),
                 'days': sorted({day.isoformat() for _, day in dated_columns}),
                 **analysis_summary_fields(analysis),
                 'version': last_version + 1,
@@ -1088,10 +1108,13 @@ def _upsert_staff(staff_updates, department, personnel_type='collaborator'):
                 staff_code=code, name=name, school=department, is_active=True,
                 personnel_type=personnel_type,
             ))
-        elif (person.name, person.school_id, person.is_active, person.personnel_type) != (
-            name, department.pk, True, personnel_type,
-        ):
-            person.name, person.school, person.is_active = name, department, True
+        else:
+            is_active = not person.is_hidden
+            if (person.name, person.school_id, person.is_active, person.personnel_type) == (
+                name, department.pk, is_active, personnel_type,
+            ):
+                continue
+            person.name, person.school, person.is_active = name, department, is_active
             person.personnel_type = personnel_type
             changed.append(person)
     StaffMember.objects.bulk_create(created)
@@ -1141,15 +1164,16 @@ def weekly_import_detail(request, import_id):
         report = scope_by_school(WeeklyImport.objects.select_related('school'), request.user).get(pk=import_id)
     except WeeklyImport.DoesNotExist:
         return error_response('Relevé introuvable.', 404)
-    from .attendance_analysis import evaluation_cutoff
+    from .attendance_analysis import evaluation_cutoff, visible_report_rows
 
     corrections = {
         (correction.staff_member.staff_code, correction.date.isoformat()): correction
         for correction in report.corrections.select_related('staff_member')
     }
-    cutoff = evaluation_cutoff(report.rows) or ''
+    report_rows = visible_report_rows(report.rows, report.school)
+    cutoff = evaluation_cutoff(report_rows) or ''
     rows = []
-    for item in report.rows:
+    for item in report_rows:
         daily = []
         for entry in item['days']:
             correction = corrections.get((item['code'], entry['date']))
@@ -1214,15 +1238,17 @@ def refresh_report_summaries(reports, write=True):
     Retourne [(releve, ecarts)] pour les releves dont un compteur change.
     write=False : apercu seulement.
     """
-    from .attendance_analysis import analyze_rows, daily_start_for, evaluation_cutoff
+    from .attendance_analysis import analyze_rows, daily_start_for, evaluation_cutoff, visible_report_rows
     from .employment import load_report_employment
 
-    policy = PunctualityPolicy.current()
+    policy_for = PunctualityPolicy.resolver()
     watched = ('absent', 'late', 'earlyLeave', 'missingPunch', 'missedLesson', 'irregular', 'rate', 'evaluatedUntil')
     changed = []
     for report in reports:
+        policy = policy_for(report.school.code, report.personnel_type)
+        report_rows = visible_report_rows(report.rows, report.school)
         analysis = analyze_rows(
-            report.rows, grace_minutes=policy.late_grace_minutes, cutoff=evaluation_cutoff(report.rows) or '',
+            report_rows, grace_minutes=policy.grace, cutoff=evaluation_cutoff(report_rows) or '',
             school=report.school.code, employment=load_report_employment(report), personnel_type=report.personnel_type,
             daily_start=daily_start_for(report.personnel_type, policy, report.school.code),
         )
@@ -1238,11 +1264,42 @@ def refresh_report_summaries(reports, write=True):
     return changed
 
 
+def _visible_report_summary(report):
+    from .attendance_analysis import norm_name, visible_report_rows
+
+    summary = dict(report.summary) if isinstance(report.summary, dict) else {}
+    visible_rows = visible_report_rows(report.rows, report.school)
+    visible_codes = {row.get('code') for row in visible_rows}
+    hidden_codes = {row.get('code') for row in report.rows or []} - visible_codes
+    summary['irregularities'] = [
+        item for item in summary.get('irregularities', []) if item.get('staffCode') not in hidden_codes
+    ]
+    summary['overtime'] = [
+        item for item in summary.get('overtime', []) if item.get('staffCode') not in hidden_codes
+    ]
+    summary['staffCount'] = len(visible_rows)
+    if summary.get('timetableUnmatched'):
+        from .models import Staff
+
+        hidden_names = {
+            norm_name(name) for name in Staff.objects.filter(
+                school=report.school,
+            ).filter(
+                Q(is_active=False) | Q(is_hidden=True),
+            ).values_list('name', flat=True)
+        }
+        summary['timetableUnmatched'] = [
+            name for name in summary['timetableUnmatched'] if norm_name(name) not in hidden_names
+        ]
+    return summary, visible_rows
+
+
 def serialize_import_summary(report):
-    summary = report.summary if isinstance(report.summary, dict) else {}
+    summary, visible_rows = _visible_report_summary(report)
+    visible_codes = {row.get('code') for row in visible_rows}
     staff_count = summary.get('staffCount')
     if staff_count is None:  # releve ancien sans resume complet
-        staff_count = len(report.rows)
+        staff_count = len(visible_rows)
     return {
         'id': report.pk,
         'department': report.department.code,
@@ -1257,8 +1314,8 @@ def serialize_import_summary(report):
         'present': summary.get('present', 0),
         'absent': summary.get('absent', 0),
         'late': summary.get('late', 0),
-        'irregular': summary.get('irregular', 0),
-        'irregularStaff': irregular_staff_codes(summary),
+        'irregular': len(summary.get('irregularities', [])) if 'irregularities' in summary else summary.get('irregular', 0),
+        'irregularStaff': sorted(code for code in irregular_staff_codes(summary) if code in visible_codes),
         'rate': summary.get('rate', 0),
         'timetableMatched': summary.get('timetableMatched', False),
         'evaluatedUntil': summary.get('evaluatedUntil'),
@@ -1279,7 +1336,7 @@ def import_report(request, import_id):
         report = scope_by_school(WeeklyImport.objects.select_related('school', 'imported_by'), request.user).get(pk=import_id)
     except WeeklyImport.DoesNotExist:
         return error_response('Rapport introuvable.', 404)
-    summary = report.summary if isinstance(report.summary, dict) else {}
+    summary, _ = _visible_report_summary(report)
     return JsonResponse({'import': serialize_import_summary(report), 'summary': summary})
 
 
@@ -1289,8 +1346,13 @@ def irregularities(request):
         _, error = authenticated_role(request, module='irregularities')
         if error:
             return error
-        from .attendance_analysis import analyze_rows, daily_start_for, evaluation_cutoff
-        from .employment import EMPLOYMENT_PERSONNEL_TYPES, load_report_employment
+        from .attendance_analysis import (
+            analyze_rows,
+            daily_start_for,
+            evaluation_cutoff,
+            visible_report_rows,
+        )
+        from .employment import has_employment_status, load_report_employment
 
         imports = scope_by_school(WeeklyImport.objects.select_related('school').filter(status='active'), request.user)
         week_start = request.GET.get('weekStart')
@@ -1321,14 +1383,18 @@ def irregularities(request):
             reports = list(imports)
             corrections = {
                 (item.weekly_import_id, item.staff_member.staff_code, item.date.isoformat())
-                for item in AttendanceCorrection.objects.filter(weekly_import__in=reports).select_related('staff_member')
+                for item in AttendanceCorrection.objects.filter(
+                    weekly_import__in=reports, staff_member__is_active=True, staff_member__is_hidden=False,
+                ).select_related('staff_member')
             }
-            policy = PunctualityPolicy.current()
+            policy_for = PunctualityPolicy.resolver()
             pending_staff = {personnel_type: set() for personnel_type, _label in WeeklyImport.PERSONNEL_TYPE_CHOICES}
             for report in reports:
+                policy = policy_for(report.school.code, report.personnel_type)
+                report_rows = visible_report_rows(report.rows, report.school)
                 analysis = analyze_rows(
-                    report.rows,
-                    grace_minutes=policy.late_grace_minutes,
+                    report_rows,
+                    grace_minutes=policy.grace,
                     cutoff=evaluation_cutoff(report.rows) or '',
                     school=report.school.code,
                     employment=load_report_employment(report),
@@ -1347,23 +1413,27 @@ def irregularities(request):
             imports = imports.filter(personnel_type=personnel_type)
         corrections = {
             (item.weekly_import_id, item.staff_member.staff_code, item.date.isoformat()): item
-            for item in AttendanceCorrection.objects.filter(weekly_import__in=imports).select_related('staff_member')
+            for item in AttendanceCorrection.objects.filter(
+                weekly_import__in=imports, staff_member__is_active=True, staff_member__is_hidden=False,
+            ).select_related('staff_member')
         }
-        policy = PunctualityPolicy.current()
+        policy_for = PunctualityPolicy.resolver()
         irregularities_list = []
         evaluated_until = {}
         # Meme moteur qu'a l'import (croisement EDT), recalcule a chaque
         # consultation : la date limite avance avec le temps et les reimports.
         for report in imports:
-            cutoff = evaluation_cutoff(report.rows)
+            policy = policy_for(report.school.code, report.personnel_type)
+            report_rows = visible_report_rows(report.rows, report.school)
+            cutoff = evaluation_cutoff(report_rows)
             evaluated_until[report.pk] = cutoff
             analysis = analyze_rows(
-                report.rows, grace_minutes=policy.late_grace_minutes, cutoff=cutoff or '',
+                report_rows, grace_minutes=policy.grace, cutoff=cutoff or '',
                 school=report.school.code, employment=load_report_employment(report),
                 personnel_type=report.personnel_type,
                 daily_start=daily_start_for(report.personnel_type, policy, report.school.code),
             )
-            rows_by_code = {row['code']: row for row in report.rows}
+            rows_by_code = {row['code']: row for row in report_rows}
             corrected = {(code, day) for (import_id, code, day) in corrections if import_id == report.pk}
             detected_days = {(item['staffCode'], item['date']) for item in analysis['irregularities']}
             # Une justification s'applique a toute la journee (tous ses types).
@@ -1374,7 +1444,7 @@ def irregularities(request):
                     'department': report.school.code,
                     'weekStart': report.week_start.isoformat(),
                     **{key: item[key] for key in ('staffCode', 'staffName', 'date', 'firstScan', 'lastScan', 'expected', 'minutes', 'lessons', 'missedLessons')},
-                    'employment': item['employment'] if report.personnel_type in EMPLOYMENT_PERSONNEL_TYPES else '',
+                    'employment': item['employment'] if has_employment_status(report.personnel_type, report.school.code) else '',
                     'lessonTime': item.get('lessonTime'),
                     'type': item['status'],
                     'status': correction.status if correction else item['status'],
@@ -1424,7 +1494,10 @@ def irregularities(request):
         try:
             report_id = int(payload.get('importId'))
             report = scope_by_school(WeeklyImport.objects.all(), request.user).get(pk=report_id)
-            staff = StaffMember.objects.get(staff_code=payload.get('staffCode'), school=report.school)
+            staff = StaffMember.objects.get(
+                staff_code=payload.get('staffCode'), school=report.school,
+                is_active=True, is_hidden=False,
+            )
             correction_date = date.fromisoformat(payload.get('date', ''))
         except (WeeklyImport.DoesNotExist, StaffMember.DoesNotExist, TypeError, ValueError):
             return error_response('Relevé, collaborateur ou date introuvable.', 404)
@@ -1523,7 +1596,7 @@ def punctuality_ranking(request):
     _, error = authenticated_role(request, module='punctuality')
     if error:
         return error
-    policy = PunctualityPolicy.current()
+    policy_for = PunctualityPolicy.resolver()
     year_value = request.GET.get('year')
     department = canonical_school_code(request.GET.get('department', ''))
     personnel_type = request.GET.get('personnelType', '').strip()
@@ -1546,7 +1619,9 @@ def punctuality_ranking(request):
     report_list = list(reports)
     corrections = {
         (correction.weekly_import_id, correction.staff_member.staff_code, correction.date.isoformat()): correction.status
-        for correction in AttendanceCorrection.objects.filter(weekly_import__in=report_list).select_related('staff_member')
+        for correction in AttendanceCorrection.objects.filter(
+            weekly_import__in=report_list, staff_member__is_active=True, staff_member__is_hidden=False,
+        ).select_related('staff_member')
     }
     from .attendance_analysis import (
         DAY_FILE_BY_WEEKDAY,
@@ -1561,27 +1636,31 @@ def punctuality_ranking(request):
         session_counts,
         session_punctuality_rate,
     )
-    from .employment import EMPLOYMENT_PERSONNEL_TYPES, load_report_employment
+    from .employment import has_employment_status, load_report_employment
 
     scores = {}
     for report in report_list:
+        policy = policy_for(report.school.code, report.personnel_type)
         daily_start = daily_start_for(report.personnel_type, policy, report.school.code)
         try:
             index = {} if daily_start else build_timetable_index(report.school.code, report.personnel_type)
         except Exception:  # EDT illisible : classement sans cours plutot qu'une erreur 500
             logger.exception('Emploi du temps illisible (%s)', report.school.code)
             index = {}
-        matches = match_timetable_names([row['name'] for row in report.rows], index)
-        cutoff = evaluation_cutoff(report.rows) or ''
+        from .attendance_analysis import visible_report_rows
+
+        report_rows = visible_report_rows(report.rows, report.school)
+        matches = match_timetable_names([row['name'] for row in report_rows], index)
+        cutoff = evaluation_cutoff(report_rows) or ''
         employment = load_report_employment(report)
-        for row in report.rows:
+        for row in report_rows:
             names = matches.get(norm_name(row['name']), [])
             if not names and not daily_start:
                 continue  # pas dans l'EDT : pas de cours, pas de ponctualite mesurable
             entry_score = scores.setdefault(row['code'], {
                 'code': row['code'], 'name': row['name'], 'department': report.school.code,
                 # Administration, chauffeurs : sans statut permanent / vacataire.
-                'employment': employment_on(employment, row['code'], '9999-12-31') if report.personnel_type in EMPLOYMENT_PERSONNEL_TYPES else '',
+                'employment': employment_on(employment, row['code'], '9999-12-31') if has_employment_status(report.personnel_type, report.school.code) else '',
                 # Fiche 360° depuis le classement : nom EDT, sinon code de pointeuse.
                 'teacherId': names[0] if names else row['code'],
                 'personnelType': report.personnel_type,
@@ -1595,7 +1674,7 @@ def punctuality_ranking(request):
                     continue
                 weekday = date.fromisoformat(day['date']).weekday()
                 day_key = DAY_FILE_BY_WEEKDAY.get(weekday)
-                evaluation = evaluate_staff_day(day.get('scans') or [], lessons_for_day(index, names, day_key), policy.late_grace_minutes,
+                evaluation = evaluate_staff_day(day.get('scans') or [], lessons_for_day(index, names, day_key), policy.grace,
                                                 employment, row['code'], day['date'], day_key, daily_start)
                 if not evaluation['expected']:
                     continue
@@ -1649,8 +1728,9 @@ def punctuality_ranking(request):
         'year': int(year_value) if year_value else None,
         'month': month or None,
         'months': sorted({report.month for report in report_list}, reverse=True),
-        'standardStart': policy.standard_start.strftime('%H:%M'),
-        'graceMinutes': policy.late_grace_minutes,
+        # Règle affichée : celle du périmètre choisi (école, catégorie).
+        'standardStart': policy_for(department, personnel_type).standard_start.strftime('%H:%M'),
+        'graceMinutes': policy_for(department, personnel_type).late_grace_minutes,
         'ranking': page['items'],
         'total': page['total'],
         'limit': page['limit'],
@@ -1658,30 +1738,123 @@ def punctuality_ranking(request):
     })
 
 
-@require_http_methods(['GET', 'PATCH'])
+# Rôles qui peuvent remplacer un relevé entier lors d'un réimport.
+REPLACE_REPORT_ROLES = ('Fondateur', 'DRH')
+
+POLICY_PERSONNEL_TYPES = ('collaborator', 'aide', 'administration', 'driver', 'cleaning')
+
+
+def _serialize_policy(rule, source=''):
+    return {
+        'id': rule.pk,
+        'school': rule.school.code if rule.school_id else '',
+        'personnelType': rule.personnel_type,
+        'standardStart': rule.standard_start.strftime('%H:%M'),
+        'graceMinutes': rule.late_grace_minutes,
+        # Enseignants avec EDT : vacataires N minutes avant leur 1er cours ;
+        # permanents à l'heure fixe standardStart si permanentFixedStart.
+        'leadMinutes': rule.lesson_lead_minutes,
+        'permanentFixedStart': rule.permanent_fixed_start,
+        'source': source,
+        'updatedAt': rule.updated_at.isoformat() if rule.updated_at else None,
+        'updatedBy': (rule.updated_by.get_full_name() or rule.updated_by.get_username()) if rule.updated_by else '',
+    }
+
+
+def _policy_source(rule):
+    if not rule.school_id:
+        return 'general'
+    return 'category' if rule.personnel_type else 'school'
+
+
+def _policy_scope(payload_or_query, user):
+    """(code école, catégorie) validés ; '' = règle générale / toutes catégories."""
+    school_code = canonical_school_code(str(payload_or_query.get('school', '') or ''))
+    personnel_type = str(payload_or_query.get('personnelType', '') or '').strip()
+    if personnel_type and personnel_type not in POLICY_PERSONNEL_TYPES:
+        return None, None, error_response('Catégorie invalide.', 400)
+    if personnel_type and not school_code:
+        return None, None, error_response('Choisissez une école pour régler une catégorie.', 400)
+    if school_code:
+        if not Department.objects.filter(code=school_code).exists():
+            return None, None, error_response('École inconnue.', 400)
+        if not can_access_school(user, school_code):
+            return None, None, error_response(SCHOOL_FORBIDDEN, 403)
+    return school_code, personnel_type, None
+
+
+def _refresh_policy_scope(school_code, personnel_type):
+    """Compteurs enregistrés des relevés concernés recalculés avec la nouvelle règle."""
+    reports = WeeklyImport.objects.filter(status='active').select_related('school')
+    if school_code:
+        reports = reports.filter(school__code=school_code)
+    if personnel_type:
+        reports = reports.filter(personnel_type=personnel_type)
+    refresh_report_summaries(reports)
+
+
+@require_http_methods(['GET', 'PATCH', 'DELETE'])
 def punctuality_policy(request):
+    """Définition du retard par école et catégorie (décision du 2026-12-01).
+
+    GET ?school=&personnelType= : règle effective du périmètre + toutes les règles.
+    PATCH {school, personnelType, standardStart, graceMinutes} : crée ou modifie
+    la règle de ce périmètre (school vide = règle générale).
+    DELETE {school, personnelType} : retire une règle d'école ou de catégorie,
+    le périmètre reprend la règle du niveau supérieur.
+    """
     role, error = authenticated_role(request, module='punctuality')
     if error:
         return error
-    policy = PunctualityPolicy.current()
-    if request.method == 'PATCH':
+    source = request.GET if request.method == 'GET' else read_json(request)
+    if not isinstance(source, dict) and request.method != 'GET':
+        return error_response('Requête invalide.', 400)
+    school_code, personnel_type, error = _policy_scope(source, request.user)
+    if error:
+        return error
+    if request.method != 'GET':
         if role != 'Fondateur' and 'manage_staff' not in permissions_for_role(role)['actions']:
-            return error_response('Seul le Fondateur ou la DRH peut régler le seuil de ponctualité.', 403)
-        payload = read_json(request)
-        if not isinstance(payload, dict):
-            return error_response('Requête invalide.', 400)
-        try:
-            if 'standardStart' in payload:
-                policy.standard_start = dt_time.fromisoformat(payload.get('standardStart') or '')
-            grace = int(payload.get('graceMinutes', policy.late_grace_minutes))
-        except (TypeError, ValueError):
-            return error_response('Heure ou délai de grâce invalide.', 400)
-        if not 0 <= grace <= 120:
-            return error_response('Le délai de grâce doit être entre 0 et 120 minutes.', 400)
-        policy.late_grace_minutes = grace
-        policy.updated_by = request.user
-        policy.save()
-    return JsonResponse({'standardStart': policy.standard_start.strftime('%H:%M'), 'graceMinutes': policy.late_grace_minutes})
+            return error_response('Seul le Fondateur ou la DRH peut régler le retard.', 403)
+        school = Department.objects.get(code=school_code) if school_code else None
+        if request.method == 'DELETE':
+            if not school_code:
+                return error_response('La règle générale ne peut pas être supprimée.', 400)
+            PunctualityPolicy.objects.filter(school=school, personnel_type=personnel_type).delete()
+        else:
+            existing = (PunctualityPolicy.objects.filter(school=school, personnel_type=personnel_type).order_by('pk').first()
+                        if school else PunctualityPolicy.current())
+            # Nouvelle règle : part de la règle actuellement appliquée au périmètre.
+            base = existing or PunctualityPolicy.for_scope(school_code, personnel_type)
+            try:
+                start = dt_time.fromisoformat(source['standardStart']) if source.get('standardStart') else base.standard_start
+                grace = int(source.get('graceMinutes', base.late_grace_minutes))
+                lead = int(source.get('leadMinutes', base.lesson_lead_minutes))
+            except (TypeError, ValueError):
+                return error_response('Heure, délai de grâce ou avance invalide.', 400)
+            if not 0 <= grace <= 120:
+                return error_response('Le délai de grâce doit être entre 0 et 120 minutes.', 400)
+            if not 0 <= lead <= 180:
+                return error_response('L’arrivée avant le cours doit être entre 0 et 180 minutes.', 400)
+            rule = existing or PunctualityPolicy(school=school, personnel_type=personnel_type)
+            rule.standard_start = start
+            rule.late_grace_minutes = grace
+            rule.lesson_lead_minutes = lead
+            if 'permanentFixedStart' in source:
+                rule.permanent_fixed_start = bool(source.get('permanentFixedStart'))
+            rule.updated_by = request.user
+            rule.save()
+        _refresh_policy_scope(school_code, personnel_type)
+    effective = PunctualityPolicy.for_scope(school_code, personnel_type)
+    rules = scope_by_school(PunctualityPolicy.objects.select_related('school', 'updated_by').exclude(school__isnull=True),
+                            request.user, 'school__code')
+    general = PunctualityPolicy.current()
+    return JsonResponse({
+        'scope': {'school': school_code, 'personnelType': personnel_type},
+        **_serialize_policy(effective, _policy_source(effective)),
+        'general': _serialize_policy(general, 'general'),
+        'rules': [_serialize_policy(rule, _policy_source(rule))
+                  for rule in sorted(rules, key=lambda item: (item.school.code, item.personnel_type))],
+    })
 
 
 @require_http_methods(['GET', 'POST', 'DELETE'])
@@ -1820,7 +1993,9 @@ def _prepare_bonus(payload, user):
     if not isinstance(payload, dict):
         return None, 'Requête invalide.'
     try:
-        staff = StaffMember.objects.select_related('school').get(staff_code=payload.get('staffCode'))
+        staff = StaffMember.objects.select_related('school').get(
+            staff_code=payload.get('staffCode'), is_active=True, is_hidden=False,
+        )
         awarded_on = date.fromisoformat(payload.get('awardedOn', ''))
         amount = Decimal(str(payload.get('amount', '')))
     except (StaffMember.DoesNotExist, TypeError, ValueError, InvalidOperation):
@@ -1864,7 +2039,26 @@ def serialize_bonus(bonus):
         'note': bonus.note,
         'awardedBy': bonus.awarded_by.get_full_name() or bonus.awarded_by.username,
         'category': bonus.staff_member.personnel_type,
-        'employment': bonus.staff_member.employment_type,
+        'employment': display_employment(bonus.staff_member),
         'subject': bonus.staff_member.subject,
         'className': bonus.staff_member.class_name,
     }
+
+
+@require_GET
+def report_months(request):
+    """Tous les mois ayant un relevé actif (écoles accessibles), du plus récent au
+    plus ancien. Sans limite : sert au sélecteur de mois global, qui doit rester
+    complet après des années d'utilisation (la liste des relevés, elle, est paginée)."""
+    _, error = authenticated_role(request)
+    if error:
+        return error
+    reports = scope_by_school(WeeklyImport.objects.filter(status='active'), request.user)
+    school = canonical_school_code(request.GET.get('school', ''))
+    if school:
+        reports = reports.filter(school__code=school)
+    personnel_type = request.GET.get('personnelType', '').strip()
+    if personnel_type:
+        reports = reports.filter(personnel_type=personnel_type)
+    months = sorted(set(reports.values_list('month', flat=True)), reverse=True)
+    return JsonResponse({'months': [month for month in months if month]})

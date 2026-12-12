@@ -106,6 +106,9 @@ def pointages(request):
         return error_response('Le parametre mois doit respecter le format AAAA-MM.', 400)
     school_code = canonical_school_code(request.GET.get('ecole', ''))
     department_name = request.GET.get('departement', '').strip()
+    personnel_type = request.GET.get('personnelType', '').strip()
+    if personnel_type and personnel_type not in dict(PERSONNEL_TYPE_CHOICES):
+        return error_response('Catégorie invalide.', 400)
     search = request.GET.get('search', '').strip()
     try:
         limit = int(request.GET.get('limit', '500'))
@@ -118,6 +121,7 @@ def pointages(request):
     staff = Staff.objects.filter(
         school__in=_visible_ncss_schools(request.user),
         is_active=True,
+        is_hidden=False,
         ncss_department__isnull=False,
         ncss_punches__month=month,
     )
@@ -125,6 +129,8 @@ def pointages(request):
         if not _visible_ncss_schools(request.user).filter(code=school_code).exists():
             return error_response('Ecole inconnue ou non autorisee.', 403)
         staff = staff.filter(school__code=school_code)
+    if personnel_type:
+        staff = staff.filter(personnel_type=personnel_type)
     if department_name:
         staff = staff.filter(
             Q(ncss_department__name=department_name)

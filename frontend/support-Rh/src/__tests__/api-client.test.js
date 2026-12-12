@@ -84,6 +84,12 @@ describe('client API', () => {
     expect([error.message, error.status]).toEqual(['Connexion impossible. Vérifiez votre connexion internet, puis actualisez la page.', 0])
   })
 
+  it('pointeuse indisponible (502 JSON) : message métier affiché', async () => {
+    const text = 'La pointeuse NCSS ne répond pas pour le moment (réseau ou service indisponible). Réessayez dans quelques minutes.'
+    vi.stubGlobal('fetch', vi.fn(async () => json({ error: text }, 502)))
+    await expect(apiGet('/x')).rejects.toThrow(text)
+  })
+
   it('requête annulée : AbortError transmise telle quelle', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => { throw new DOMException('aborted', 'AbortError') }))
     await expect(apiGet('/x', { signal: new AbortController().signal })).rejects.toMatchObject({ name: 'AbortError' })

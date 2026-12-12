@@ -19,7 +19,7 @@ export function quickReportHtml(report, month, fr = true) {
     month,
     evaluatedUntil: report.evaluatedUntil,
     groups: report.groups,
-    withStatus: hasEmploymentStatus(report.personnelType),
+    withStatus: hasEmploymentStatus(report.personnelType, report.school),
     scope: 'punched-irregular',
   })
 }

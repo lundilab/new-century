@@ -76,10 +76,8 @@ function personHtml(group, shown, fr, index) {
 }
 
 const SCOPE_LABELS = {
-  irregular: ['Personnes avec irrégularités', 'Staff with irregularities'],
-  'punched-irregular': ['Irrégularités avec pointage dans le mois', 'Irregularities and punched this month'],
-  all: ['Tout le personnel', 'All personnel'],
-  never: ['Jamais pointé depuis le début du mois', 'Never punched this month'],
+  'punched-irregular': ['Irrégularités · personnes qui ont pointé', 'Irregularities · people who punched'],
+  never: ['Jamais venu · personnes actuellement dans la pointeuse', 'Never attended · people currently in the punch clock'],
 }
 
 /**
@@ -88,7 +86,7 @@ const SCOPE_LABELS = {
  */
 export function buildReportHtml({
   fr = true, title, school, schoolName = '', typeLabel, statusLabel = '', month, evaluatedUntil,
-  selectedWeeks = [], specialDays = [], selectedTypes = [], groups = [], withStatus = false, scope = 'irregular', printedAt = new Date(), logoUrl = schoolLogoUrl(school),
+  selectedWeeks = [], specialDays = [], selectedTypes = [], groups = [], withStatus = false, scope = 'punched-irregular', printedAt = new Date(), logoUrl = schoolLogoUrl(school),
   columns = availableColumns(withStatus).map((column) => column.key),
 }) {
   const reportLogo = logoUrl || schoolLogoUrl(school)
@@ -109,7 +107,7 @@ export function buildReportHtml({
     [t('École', 'School'), schoolName && schoolName !== school ? `${school} — ${schoolName}` : school],
     [t('Catégorie', 'Category'), typeLabel],
     ...(statusLabel ? [[t('Statut', 'Status'), statusLabel]] : []),
-    [t('Personnel', 'Staff'), (SCOPE_LABELS[scope] || SCOPE_LABELS.irregular)[fr ? 0 : 1]],
+    [t('Personnel', 'Staff'), (SCOPE_LABELS[scope] || SCOPE_LABELS['punched-irregular'])[fr ? 0 : 1]],
     [t('Mois', 'Month'), monthName(month, fr)],
     ...(selectedWeeks.length ? [[t('Semaines retenues', 'Selected weeks'), selectedWeeks.map((week) => week.label).join(', ')]] : []),
     [t('Évalué jusqu’au', 'Evaluated until'), evaluatedLabel],

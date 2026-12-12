@@ -10,7 +10,7 @@ import { apiGet, apiSend } from './api/client'
 import { dismissNotification, notifyError, notifySuccess, runUndo } from './utils/notify'
 import { printHtml } from './utils/timetablePrint'
 import { buildBonusReportHtml } from './utils/bonusReport'
-import { PERSONNEL_TYPES, personnelTypeLabel, readStoredPersonnelType, storePersonnelType } from './utils/personnelTypes'
+import { readStoredPersonnelType } from './utils/personnelTypes'
 
 const send = (url, method, json) => apiSend(url, { method, json })
 
@@ -30,20 +30,18 @@ const typeName = (type, fr) => BONUS_TYPES[type]?.[fr ? 'fr' : 'en'] || type
 const thisMonth = () => new Date().toISOString().slice(0, 7)
 
 /* Module Primes : attribuer (assistant en 3 etapes) et retrouver une prime (historique et recherche). */
-export function BonusesView({ language, school, canManage, initialMonth = '', initialPersonnelType = 'collaborator', onPersonnelTypeChange }) {
+export function BonusesView({ language, school, canManage, initialMonth = '', initialPersonnelType = 'collaborator' }) {
   const fr = language !== 'en'
   const [tab, setTab] = useState(canManage ? 'award' : 'history')
   // Mois global (Vue d'ensemble) au départ ; un changement ici reste local au module.
   const [month, setMonth] = useState(initialMonth)
-  const [personnelType, setPersonnelType] = useState(initialPersonnelType || readStoredPersonnelType())
+  // Catégorie fixée par l'en-tête : le module est remonté (clé) quand elle change.
+  const personnelType = initialPersonnelType || readStoredPersonnelType()
   const [reloadKey, setReloadKey] = useState(0)
   const [base, setBase] = useState({ key: '', current: '', ranking: [], months: [], staff: [], monthBonuses: [], titles: [], bonusMonths: [], error: '' })
   const [preset, setPreset] = useState(null)
   const requestKey = `${school}|${personnelType}|${month}|${reloadKey}`
 
-  useEffect(() => {
-    setPersonnelType(initialPersonnelType || readStoredPersonnelType())
-  }, [initialPersonnelType])
 
   useEffect(() => {
     let cancelled = false

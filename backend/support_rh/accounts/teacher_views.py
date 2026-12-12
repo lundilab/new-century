@@ -1,7 +1,7 @@
 """API du module Collaborateurs : personnel d'une categorie, vue 360°.
 
-Categories : collaborator (enseignants, croises avec l'EDT), administration
-(presente chaque jour ouvre, sans EDT), driver, cleaning.
+Categories : collaborator (enseignants, croises avec l'EDT), aide,
+administration (presence quotidienne, sans EDT), driver, cleaning.
 """
 import logging
 import re
@@ -18,8 +18,9 @@ from .attendance_analysis import (
     match_timetable_names,
     norm_name,
     timetable_suggestions,
+    visible_report_rows,
 )
-from .employment import EMPLOYMENT_PERSONNEL_TYPES, load_school_employment
+from .employment import has_employment_status, load_school_employment
 from .models import AttendanceCorrection, PunctualityPolicy, School, Staff, WeeklyImport
 from .schools import can_access_school, resolve_school
 from .views import authenticated_role, error_response, read_json
@@ -45,7 +46,7 @@ def _context(request, module='collaborators'):
     if error:
         return None, error
     months, report = _active_report(school, month, personnel_type)
-    policy = PunctualityPolicy.current()
+    policy = PunctualityPolicy.for_scope(school.code, personnel_type)
     daily_start = daily_start_for(personnel_type, policy, school.code)
     try:
         index = {} if daily_start else build_timetable_index(school.code, personnel_type)
@@ -53,13 +54,15 @@ def _context(request, module='collaborators'):
     except Exception:  # fichiers EDT illisibles : la liste reste consultable
         logger.exception('Emploi du temps illisible')
         index, timetable_available = {}, False
-    grace = policy.late_grace_minutes
-    rows = report.rows if report else []
+    grace = policy.grace
+    rows = visible_report_rows(report.rows, school) if report else []
     matches = match_timetable_names([row['name'] for row in rows], index)
     edt_suggestions = timetable_suggestions([row['name'] for row in rows], index, matches)
     corrections = {}
     if report:
-        for item in AttendanceCorrection.objects.filter(weekly_import=report).select_related('staff_member'):
+        for item in AttendanceCorrection.objects.filter(
+            weekly_import=report, staff_member__is_active=True, staff_member__is_hidden=False,
+        ).select_related('staff_member'):
             corrections.setdefault(item.staff_member.staff_code, {})[item.date.isoformat()] = (item.status, item.reason)
     return {
         'school': school,
@@ -72,13 +75,14 @@ def _context(request, module='collaborators'):
         'cutoff': evaluation_cutoff(rows) if report else None,
         'corrections': corrections,
         'personnelType': personnel_type,
-        # Administration : pas d'EDT, presence attendue chaque jour ouvre.
+        # Aide et administration : pas d'EDT, presence attendue chaque jour ouvre.
         'mode': 'daily' if daily_start else 'timetable',
         'dailyStart': daily_start,
-        'employment': (load_school_employment(school, personnel_type)
-                       if personnel_type in EMPLOYMENT_PERSONNEL_TYPES else {}),
+        'employment': load_school_employment(school, personnel_type),
         'staff': {person.staff_code: person
-                  for person in Staff.objects.filter(school=school, personnel_type=personnel_type)},
+                  for person in Staff.objects.filter(
+                      school=school, personnel_type=personnel_type, is_active=True, is_hidden=False,
+                  )},
         'teachers': ts.build_teachers(index, rows),
         # Noms EDT sans titulaire : personnes pointees possibles (a verifier).
         'suggestions': edt_suggestions,
@@ -99,7 +103,9 @@ def _invert(suggestions):
 def _category_counts(school):
     """Nombre de personnes actives par categorie (puces du module)."""
     counts = dict.fromkeys(dict(WeeklyImport.PERSONNEL_TYPE_CHOICES), 0)
-    rows = Staff.objects.filter(school=school, is_active=True).values('personnel_type').annotate(total=Count('pk'))
+    rows = Staff.objects.filter(
+        school=school, is_active=True, is_hidden=False,
+    ).values('personnel_type').annotate(total=Count('pk'))
     counts.update({row['personnel_type']: row['total'] for row in rows if row['personnel_type'] in counts})
     return counts
 
@@ -148,7 +154,7 @@ def _teacher_summary(ctx, teacher):
     profile = ts.timetable_profile(ctx['index'], teacher['keys'])
     row = teacher['row']
     person = ctx['staff'].get(row['code']) if row else None
-    with_status = person is not None and ctx['personnelType'] in EMPLOYMENT_PERSONNEL_TYPES
+    with_status = person is not None and has_employment_status(ctx['personnelType'], ctx['school'].code)
     if row is None:
         suggestions = ctx['suggestions'].get(teacher['id'], [])
     elif not teacher['keys'] and ctx['mode'] == 'timetable':
@@ -273,6 +279,7 @@ def staff_alignment_preview(request):
                 school=school,
                 personnel_type='collaborator',
                 is_active=True,
+                is_hidden=False,
             ).order_by('name', 'staff_code')
             if staff.staff_code not in punch_codes and norm_name(staff.name) not in timetable_names
         ]
@@ -284,7 +291,7 @@ def staff_alignment_preview(request):
             'punchImportVersion': report.version,
             'timetableTeachers': len(timetable_names),
             'activeCollaborators': Staff.objects.filter(
-                school=school, personnel_type='collaborator', is_active=True,
+                school=school, personnel_type='collaborator', is_active=True, is_hidden=False,
             ).count(),
             'candidateCount': len(candidates),
             'candidates': candidates,
@@ -372,6 +379,7 @@ def staff_alignment_apply(request):
             school=school,
             personnel_type='collaborator',
             is_active=True,
+            is_hidden=False,
         ).order_by('name', 'staff_code'))
 
         timetable_only = [

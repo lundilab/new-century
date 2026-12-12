@@ -50,7 +50,7 @@ def _serialize_staff(person, history, lessons_by_day=None):
         'personnelType': person.personnel_type,
         'lessonsByDay': (lessons_by_day or {}).get(person.staff_code, {}),
     }
-    if person.personnel_type in emp.EMPLOYMENT_PERSONNEL_TYPES:
+    if emp.has_employment_status(person.personnel_type, person.school.code):
         result.update({
             'employment': person.employment_type,
             'workDays': list(person.work_days or []),
@@ -71,9 +71,9 @@ def school_employment(request):
     if personnel_type not in dict(PERSONNEL_TYPE_CHOICES):
         return error_response('Catégorie invalide.', 400)
     staff = list(Staff.objects.filter(
-        school=school, is_active=True, personnel_type=personnel_type,
-    ).prefetch_related('employment_changes__changed_by'))
-    has_employment_status = personnel_type in emp.EMPLOYMENT_PERSONNEL_TYPES
+        school=school, is_active=True, is_hidden=False, personnel_type=personnel_type,
+    ).select_related('school').prefetch_related('employment_changes__changed_by'))
+    has_employment_status = emp.has_employment_status(personnel_type, school.code)
     counts = (
         {kind: sum(1 for person in staff if person.employment_type == kind) for kind in emp.EMPLOYMENT_TYPES}
         if has_employment_status else {}
@@ -84,7 +84,7 @@ def school_employment(request):
     lessons = _lessons_by_day(school, staff, personnel_type)
     category_counts = {
         item['personnel_type']: item['total']
-        for item in Staff.objects.filter(school=school, is_active=True)
+        for item in Staff.objects.filter(school=school, is_active=True, is_hidden=False)
         .values('personnel_type').annotate(total=Count('pk'))
     }
     return JsonResponse({
@@ -108,8 +108,8 @@ def employment_import(request):
     if error:
         return error
     personnel_type = payload.get('personnelType', 'collaborator')
-    if personnel_type not in emp.EMPLOYMENT_PERSONNEL_TYPES:
-        return error_response('Le fichier des grades concerne uniquement les collaborateurs (l’administration est attendue chaque jour).', 400)
+    if not emp.has_employment_status(personnel_type, school.code):
+        return error_response('Le statut permanent / vacataire concerne uniquement les enseignants de NCIL et NCIL2 (écoles avec emploi du temps).', 400)
     rows = payload.get('rows')
     if not isinstance(rows, list) or not rows or len(rows) > 2000:
         return error_response('Le fichier des grades est vide ou trop volumineux.', 400)
@@ -142,8 +142,8 @@ def staff_employment(request, staff_id):
         return error_response('Collaborateur introuvable.', 404)
     if not can_access_school(request.user, person.school.code):
         return error_response(SCHOOL_FORBIDDEN, 403)
-    if person.personnel_type not in emp.EMPLOYMENT_PERSONNEL_TYPES:
-        return error_response('Les statuts permanent/vacataire ne concernent que les collaborateurs (l’administration est attendue chaque jour).', 400)
+    if not emp.has_employment_status(person.personnel_type, person.school.code):
+        return error_response('Le statut permanent / vacataire concerne uniquement les enseignants de NCIL et NCIL2 (écoles avec emploi du temps).', 400)
     if request.method == 'POST':
         payload = read_json(request)
         if not isinstance(payload, dict):

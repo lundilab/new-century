@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, BookX, Bus, Check, Clock3, DoorOpen, Fingerprint, Search, ShieldCheck, Sparkles, Undo2, UserX, X } from 'lucide-react'
+import { AlertTriangle, BookX, Bus, Check, Clock3, DoorOpen, Fingerprint, Search, ShieldCheck, Sparkles, Undo2, UserX, UsersRound, X } from 'lucide-react'
 import { EmploymentBadge } from './EmploymentPanel'
 import { EmploymentFilter } from './components/EmploymentFilter'
 import { matchesEmployment } from './utils/employment'
@@ -13,8 +13,9 @@ import { aggregateIrregularities } from './utils/irregularities'
 import { END_OF_DAY, observationLabel, punchFollowUp, timeLabel } from './utils/reportObservations'
 import { notifyError, notifySuccess, runUndo } from './utils/notify'
 import { apiGet, apiSend } from './api/client'
-import { PERSONNEL_TYPES, hasEmploymentStatus, personnelTypeLabel, readStoredPersonnelType, staffNoun, storePersonnelType } from './utils/personnelTypes'
+import { hasEmploymentStatus, personnelTypeLabel, personnelTypesForSchool, readStoredPersonnelType, staffNoun, storePersonnelType } from './utils/personnelTypes'
 import { monthOptions } from './utils/months'
+import { MonthOptions } from './components/MonthSelect'
 
 /* Types d'irregularite : icone + libelle (jamais la couleur seule). */
 // Observations liées aux cours : sans emploi du temps, elles n'existent pas.
@@ -31,6 +32,7 @@ const TYPES = {
 const TYPE_ORDER = ['ABSENT', 'MISSED_LESSON', 'LATE', 'EARLY_LEAVE', 'MISSING_PUNCH']
 const PERSONNEL_TYPE_ICONS = {
   collaborator: Check,
+  aide: UsersRound,
   administration: ShieldCheck,
   driver: Bus,
   cleaning: Sparkles,
@@ -126,7 +128,7 @@ export function IrregularitiesWeeksView({ language, school, canResolve, initialP
   const { data, loading, error } = useWeeks('irregularities', school, month, reloadKey, personnelType)
   const countMonth = month || data?.import?.month || ''
   const categoryCounts = categoryState.school === school && categoryState.month === countMonth ? categoryState.categories : {}
-  const withEmploymentStatus = hasEmploymentStatus(personnelType)
+  const withEmploymentStatus = hasEmploymentStatus(personnelType, school)
 
   useEffect(() => {
     if (!school) return undefined
@@ -283,7 +285,7 @@ export function IrregularitiesWeeksView({ language, school, canResolve, initialP
           </div>
         </div>
         <div className="overview-type-grid" role="radiogroup" aria-label={fr ? 'Type de personnel' : 'Personnel type'}>
-          {PERSONNEL_TYPES.map(({ value }) => {
+          {personnelTypesForSchool(school).map(({ value }) => {
             const Icon = PERSONNEL_TYPE_ICONS[value]
             const teachers = categoryCounts[value] || 0
             const active = personnelType === value
@@ -328,7 +330,7 @@ export function IrregularitiesWeeksView({ language, school, canResolve, initialP
         {monthOptions(month, data?.months).length > 0 && (
           <label className="tc-month"><span>{fr ? 'Mois' : 'Month'}</span>
             <select value={month || data.import?.month || ''} onChange={(event) => { setMonth(event.target.value); setSelected(null); setEditing(''); setTypeFilter(''); setCategoryFilter('all') }}>
-              {monthOptions(month, data?.months).map((item) => <option key={item} value={item}>{item}</option>)}
+              <MonthOptions months={monthOptions(month, data?.months)} fr={fr} />
             </select>
           </label>
         )}

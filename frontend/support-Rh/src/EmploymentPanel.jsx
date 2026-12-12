@@ -9,6 +9,7 @@ import { ShowMore } from './components/ShowMore'
 import { useShowMore } from './hooks/useShowMore'
 import { hasEmploymentStatus, personnelTypeLabel, readStoredPersonnelType, storePersonnelType } from './utils/personnelTypes'
 import { PersonnelTypePicker } from './components/PersonnelTypePicker'
+import { LoadingProgress } from './components/LoadingProgress'
 
 const postJson = (url, json) => apiSend(url, { json })
 
@@ -86,7 +87,7 @@ export function EmploymentPanel({ fr, school, canManage, onChanged, personnelTyp
   const [importing, setImporting] = useState(false)
   const [importResult, setImportResult] = useState(null)
   const requestKey = `${school}|${personnelType}|${reload}`
-  const withEmploymentStatus = hasEmploymentStatus(personnelType)
+  const withEmploymentStatus = hasEmploymentStatus(personnelType, school)
 
   useEffect(() => {
     if (!open) return undefined
@@ -155,7 +156,7 @@ export function EmploymentPanel({ fr, school, canManage, onChanged, personnelTyp
       {open && (
         <div className="emp-body">
           {!controlled && (
-            <PersonnelTypePicker fr={fr} value={personnelType} counts={categoryCounts} onChange={(value) => { setOwnType(value); storePersonnelType(value); setKind('ALL'); setQuery('') }} />
+            <PersonnelTypePicker fr={fr} school={school} value={personnelType} counts={categoryCounts} onChange={(value) => { setOwnType(value); storePersonnelType(value); setKind('ALL'); setQuery('') }} />
           )}
           <div className="emp-toolbar">
             {withEmploymentStatus && (
@@ -176,7 +177,7 @@ export function EmploymentPanel({ fr, school, canManage, onChanged, personnelTyp
           {canManage && withEmploymentStatus && <p className="emp-help">{fr ? 'Fichier des grades : Nom | Fonction | Matière | Perm ou Vac (ex. perm_vaccat.xlsx). Les noms sont rapprochés du personnel de la catégorie sélectionnée.' : 'Grade file: Name | Role | Subject | Perm or Vac. Names are matched within the selected category.'}</p>}
           {importResult && <ImportResult fr={fr} result={importResult} personnelType={personnelType} />}
           {state.error && state.key === requestKey && <p className="app-error" role="alert">{state.error}</p>}
-          {loading && <p className="timetable-hint" role="status">{fr ? 'Chargement du personnel…' : 'Loading staff…'}</p>}
+          {loading && <LoadingProgress fr={fr} label={fr ? 'Chargement du personnel…' : 'Loading staff…'} estimatedSeconds={3} />}
           <div className="table-scroll" tabIndex={0} role="region" aria-label={fr ? `Personnel : ${personnelTypeLabel(personnelType, fr)}` : `Staff: ${personnelTypeLabel(personnelType, fr)}`}><table>
             <thead><tr>
               <th>{personnelTypeLabel(personnelType, fr)}</th>

@@ -25,9 +25,10 @@ def _imported_by(report):
 
 
 def _scans_by_day(report):
+    rows = aa.visible_report_rows(report.rows, report.school)
     return {
         row['code']: {day['date']: list(day.get('scans') or []) for day in row.get('days', [])}
-        for row in report.rows
+        for row in rows
     }
 
 
@@ -36,7 +37,7 @@ def _punch_changes(versions):
     found = []
     for previous, current in zip(versions, versions[1:], strict=False):
         before = _scans_by_day(previous)
-        for row in current.rows:
+        for row in aa.visible_report_rows(current.rows, current.school):
             old_days = before.get(row['code'])
             for day in row.get('days', []):
                 old = (old_days or {}).get(day['date'], [])
@@ -53,6 +54,9 @@ def _punch_changes(versions):
 
 
 def _decision_changes(versions):
+    if not versions:
+        return []
+    hidden_codes = aa.inactive_staff_codes(versions[0].school)
     return [
         (item.staff_code, item.staff_name, item.date.isoformat(), {
             'kind': 'decision', 'version': item.weekly_import.version,
@@ -60,7 +64,8 @@ def _decision_changes(versions):
             'by': item.decided_by.get_full_name() or item.decided_by.get_username(),
             'before': item.previous_status, 'after': item.status, 'reason': item.reason,
         })
-        for item in DecisionLog.objects.filter(weekly_import__in=versions).select_related('decided_by', 'weekly_import')
+        for item in DecisionLog.objects.filter(weekly_import__in=versions)
+        .exclude(staff_code__in=hidden_codes).select_related('decided_by', 'weekly_import')
     ]
 
 
@@ -72,17 +77,18 @@ def file_changes(report):
         ).select_related('imported_by').order_by('version')
     )
     changes = _punch_changes(versions) + _decision_changes(versions)
-    policy = PunctualityPolicy.current()
+    policy = PunctualityPolicy.for_scope(report.school.code, report.personnel_type)
     daily_start = aa.daily_start_for(report.personnel_type, policy, report.school.code)
     try:
         index = {} if daily_start else aa.build_timetable_index(report.school.code, report.personnel_type)
     except Exception:  # EDT illisible : les modifications restent consultables
         logger.exception('Emploi du temps illisible (%s)', report.school.code)
         index = {}
-    matches = aa.match_timetable_names([row['name'] for row in report.rows], index)
-    names_by_code = {row['code']: row['name'] for row in report.rows}
+    rows = aa.visible_report_rows(report.rows, report.school)
+    matches = aa.match_timetable_names([row['name'] for row in rows], index)
+    names_by_code = {row['code']: row['name'] for row in rows}
     scans = _scans_by_day(report)
-    grace = policy.late_grace_minutes
+    grace = policy.grace
     employment = load_report_employment(report)
     corrections = {
         (item.staff_member.staff_code, item.date.isoformat()): item.status

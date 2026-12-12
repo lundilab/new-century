@@ -158,17 +158,19 @@ class ReportObservationsTests(ApiTestCase):
                 self.assertEqual(response.status_code, 400)
         self.assertFalse(ReportSpecialDays.objects.exists())
 
-    def test_follow_up_of_a_justified_day(self):
+    def test_regularized_days_leave_the_report(self):
+        # 2026-12-01 : justifiée, excusée ou « présent » -> plus dans le rapport.
         report = self.get(personnelType='collaborator')['import']
-        AttendanceCorrection.objects.create(
-            weekly_import_id=report['id'], staff_member=Staff.objects.get(staff_code='T-01'),
-            date='2026-10-05', status='JUSTIFIED', reason='Formation', updated_by=self.drh, updated_by_role='DRH')
-        row = self.by_day(self.get(personnelType='collaborator'), 'T-01')['2026-10-05']
-        author = row['followUp'].pop('decidedBy')
-        self.assertEqual(row['followUp'], {'status': 'JUSTIFIED', 'reason': 'Formation'})
-        # Le rapport dit qui a regularise : compte, role au moment de la decision, date.
-        self.assertEqual((author['name'], author['role']), (self.drh.get_full_name() or self.drh.get_username(), 'DRH'))
-        self.assertTrue(author['at'])
+        self.assertIn('2026-10-05', self.by_day(self.get(personnelType='collaborator'), 'T-01'))
+        for status in ('JUSTIFIED', 'EXCUSED', 'PRESENT'):
+            with self.subTest(status=status):
+                AttendanceCorrection.objects.update_or_create(
+                    weekly_import_id=report['id'], staff_member=Staff.objects.get(staff_code='T-01'), date='2026-10-05',
+                    defaults={'status': status, 'reason': 'Formation', 'updated_by': self.drh, 'updated_by_role': 'DRH'})
+                self.assertNotIn('2026-10-05', self.by_day(self.get(personnelType='collaborator'), 'T-01'))
+        # Décision « absent confirmé » : l'irrégularité reste.
+        AttendanceCorrection.objects.filter(date='2026-10-05').update(status='ABSENT')
+        self.assertIn('2026-10-05', self.by_day(self.get(personnelType='collaborator'), 'T-01'))
 
     def test_administration_every_working_day(self):
         self.import_month([month_row('AD-01', 'Agent Administratif', {
@@ -225,7 +227,10 @@ class ReportObservationsTests(ApiTestCase):
             with self.subTest(query=query):
                 self.assertEqual(self.client.get(f'/api/rh/reports/observations/?school=NCIL&{query}').status_code, 400)
         empty = self.client.get('/api/rh/reports/observations/?school=NCIL&personnelType=collaborator&month=2026-11').json()
-        self.assertEqual((empty['rows'], empty['staff'], empty['import'], empty['month'], empty['months']), ([], [], None, '2026-11', ['2026-10']))
+        self.assertEqual((empty['rows'], empty['import'], empty['month'], empty['months']), ([], None, '2026-11', ['2026-10']))
+        # Mois sans relevé : la liste actuelle de la pointeuse, sans aucun pointage.
+        self.assertTrue(empty['staff'])
+        self.assertTrue(all(person['inCurrentRoster'] and not person['hasPunch'] for person in empty['staff']))
         self.assertEqual(self.client.get('/api/rh/reports/observations/?school=NCIL&month=2026-1').status_code, 400)
 
     def test_permissions(self):

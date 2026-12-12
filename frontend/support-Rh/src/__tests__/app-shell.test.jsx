@@ -1,3 +1,4 @@
+import { recentMonths } from '../utils/months'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../App.jsx'
@@ -198,7 +199,10 @@ describe('Application (intégration)', () => {
     // Sélecteur de l'en-tête, à gauche du rôle : mois en cours + mois ayant un relevé.
     const headerMonth = await screen.findByRole('combobox', { name: 'Mois global' })
     expect(headerMonth.value).toBe(MONTH) // mois en cours par défaut
-    expect([...headerMonth.options].map((option) => option.value)).toEqual([...new Set([MONTH, '2026-10'])].sort().reverse())
+    // 12 derniers mois (toujours choisissables) + mois ayant un relevé.
+    const offered = [...headerMonth.options].map((option) => option.value)
+    expect(offered).toEqual([...new Set([...recentMonths(MONTH, 12), '2026-10'])].sort().reverse())
+    expect(offered).toContain('2026-10')
     expect(headerMonth.closest('.top-actions').firstElementChild).toBe(headerMonth.closest('label'))
     expect(screen.queryByLabelText('Mois à analyser')).toBeNull()
     fireEvent.change(headerMonth, { target: { value: '2026-10' } })

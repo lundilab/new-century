@@ -1,17 +1,19 @@
 import { useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, BookOpenCheck, Check, Clock3, Download, LogOut, Printer, ScanLine, Search, ShieldCheck, Timer, UserRoundCheck, UserX } from 'lucide-react'
+import { AlertTriangle, BookOpenCheck, Check, Clock3, Download, LogOut, Printer, ScanLine, Search, Timer, UserRoundCheck, UserX } from 'lucide-react'
 import { EmploymentBadge } from './EmploymentPanel'
 import { employmentLabel, isVacantCategory, matchesEmployment } from './utils/employment'
 import { ShowMore } from './components/ShowMore'
 import { SchoolPicker } from './components/SchoolPicker'
+import { LatenessRule } from './components/LatenessRule'
 import { TeacherDialog } from './TeacherDialog'
 import { useShowMore } from './hooks/useShowMore'
-import { notifyError, notifySuccess, runUndo } from './utils/notify'
-import { apiGet, apiSend } from './api/client'
+import { notifyError } from './utils/notify'
+import { apiGet } from './api/client'
 import { monthOptions } from './utils/months'
-import { hasEmploymentStatus, personnelTypeLabel, readStoredPersonnelType, storePersonnelType } from './utils/personnelTypes'
+import { hasEmploymentStatus, personnelTypeLabel, personnelTypesForSchool, readStoredPersonnelType, storePersonnelType } from './utils/personnelTypes'
 import { printHtml } from './utils/timetablePrint'
 import { buildPunctualityReportHtml } from './utils/punctualityReport'
+import { MonthOptions } from './components/MonthSelect'
 
 const LEVELS = [
   { key: 'excellent', min: 95, label: ['Excellente', 'Excellent'], color: '#198754' },
@@ -91,8 +93,6 @@ export function PunctualityView({ language, school, schools = [], onSchool, canM
   const [month, setMonth] = useState(initialMonth)
   const [personnelType, setPersonnelType] = useState(initialPersonnelType || readStoredPersonnelType())
   const [state, setState] = useState({ key: '', data: null, error: '' })
-  const [policy, setPolicy] = useState(null)
-  const [graceDraft, setGraceDraft] = useState('')
   const [reloadKey, setReloadKey] = useState(0)
   const [basis, setBasis] = useState('days')
   const [level, setLevel] = useState('all')
@@ -108,11 +108,9 @@ export function PunctualityView({ language, school, schools = [], onSchool, canM
     let cancelled = false
     const params = new URLSearchParams({ department: school, limit: '500', personnelType })
     if (month) params.set('month', month)
-    Promise.all([apiGet(`/api/rh/punctuality/?${params}`), apiGet('/api/rh/punctuality-policy/')])
-      .then(([data, currentPolicy]) => {
-        if (cancelled) return
-        setState({ key: requestKey, data, error: '' })
-        setPolicy(currentPolicy)
+    apiGet(`/api/rh/punctuality/?${params}`)
+      .then((data) => {
+        if (!cancelled) setState({ key: requestKey, data, error: '' })
       })
       .catch((err) => { if (!cancelled) setState({ key: requestKey, data: null, error: err.message }) })
     return () => { cancelled = true }
@@ -187,26 +185,19 @@ export function PunctualityView({ language, school, schools = [], onSchool, canM
     }
   }, [ranking])
 
-  const statusOptions = useMemo(() => hasEmploymentStatus(personnelType)
+  const statusOptions = useMemo(() => hasEmploymentStatus(personnelType, school)
     ? [
         ['ALL', fr ? 'Tous les statuts' : 'All statuses'],
         ['permanent', fr ? 'Permanents' : 'Permanent'],
         [isVacantCategory(personnelType) ? 'vacant' : 'vacataire', isVacantCategory(personnelType) ? (fr ? 'Vacants' : 'Casual') : (fr ? 'Vacataires' : 'Part-time')],
       ]
-    : [], [personnelType, fr])
+    : [], [personnelType, school, fr])
   const statusCounts = useMemo(() => Object.fromEntries(statusOptions.map(([value]) => [
     value,
     value === 'ALL' ? ranking.length : ranking.filter((row) => value === 'vacant'
       ? row.employment !== 'permanent'
       : matchesEmployment(row, value)).length,
   ])), [ranking, statusOptions])
-
-  async function patchGrace(minutes) {
-    const saved = await apiSend('/api/rh/punctuality-policy/', { method: 'PATCH', json: { graceMinutes: minutes } })
-    setPolicy(saved)
-    setReloadKey((key) => key + 1)
-    return saved
-  }
 
   function changePersonnelType(value) {
     setPersonnelType(value)
@@ -217,24 +208,6 @@ export function PunctualityView({ language, school, schools = [], onSchool, canM
     setScope('all')
     setOpenTeacher(null)
     onPersonnelTypeChange?.(value)
-  }
-
-  async function saveGrace(event) {
-    event.preventDefault()
-    setMessage({ text: '', error: false })
-    const previous = policy.graceMinutes
-    try {
-      const saved = await patchGrace(Number(graceDraft === '' ? previous : graceDraft))
-      setGraceDraft('')
-      setMessage({ text: fr ? `Délai de grâce enregistré : ${saved.graceMinutes} min.` : `Grace period saved: ${saved.graceMinutes} min.`, error: false })
-      notifySuccess(fr ? `Délai de grâce enregistré : ${saved.graceMinutes} min.` : `Grace period saved: ${saved.graceMinutes} min.`, saved.graceMinutes === previous ? undefined : {
-        undoLabel: fr ? 'Annuler' : 'Undo',
-        undo: () => runUndo(async () => { await patchGrace(previous); setMessage({ text: '', error: false }) }, fr ? `Délai de grâce remis à ${previous} min.` : `Grace period back to ${previous} min.`),
-      })
-    } catch (err) {
-      setMessage({ text: err.message, error: true })
-      notifyError(err.message)
-    }
   }
 
   function toggleSelected(code) {
@@ -324,12 +297,12 @@ export function PunctualityView({ language, school, schools = [], onSchool, canM
         <div className="pq-context-fields">
           <label className="tc-month"><span>{fr ? 'Catégorie' : 'Category'}</span>
             <select aria-label={fr ? 'Catégorie' : 'Category'} value={personnelType} onChange={(event) => changePersonnelType(event.target.value)}>
-              {['collaborator', 'administration', 'driver', 'cleaning'].map((type) => <option key={type} value={type}>{personnelTypeLabel(type, fr)}</option>)}
+              {personnelTypesForSchool(school).map(({ value }) => <option key={value} value={value}>{personnelTypeLabel(value, fr)}</option>)}
             </select>
           </label>
           <label className="tc-month"><span>{fr ? 'Période' : 'Period'}</span>
             <select aria-label={fr ? 'Période de ponctualité' : 'Punctuality period'} value={selectedMonth} onChange={(event) => { setMonth(event.target.value); setSelectedCodes(new Set()) }}>
-              {monthOptions(selectedMonth, data?.months).map((item) => <option key={item} value={item}>{item}</option>)}
+              <MonthOptions months={monthOptions(selectedMonth, data?.months)} fr={fr} />
               {!selectedMonth && <option value="">{fr ? 'Toutes les périodes' : 'All periods'}</option>}
             </select>
           </label>
@@ -373,15 +346,7 @@ export function PunctualityView({ language, school, schools = [], onSchool, canM
             </div>
           </section>
 
-          {canManagePolicy && policy && (
-            <details className="panel pq-policy-details">
-              <summary><ShieldCheck size={15} />{fr ? 'Règle de mesure · délai de grâce' : 'Measurement rule · grace period'} <strong>{policy.graceMinutes} min</strong></summary>
-              <form onSubmit={saveGrace}>
-                <label><span>{fr ? 'Retard compté après le début du cours +' : 'Late after lesson start +'}</span><input type="number" min="0" max="120" aria-label={fr ? 'Délai de grâce en minutes' : 'Grace minutes'} value={graceDraft === '' ? policy.graceMinutes : graceDraft} onChange={(event) => setGraceDraft(event.target.value)} /><span>min</span></label>
-                <button className="secondary-button" type="submit">{fr ? 'Enregistrer la règle' : 'Save rule'}</button>
-              </form>
-            </details>
-          )}
+          {canManagePolicy && <LatenessRule fr={fr} school={school} personnelType={personnelType} onSaved={() => setReloadKey((key) => key + 1)} />}
 
           <section className="panel pq-list-panel">
             <div className="pq-list-heading">

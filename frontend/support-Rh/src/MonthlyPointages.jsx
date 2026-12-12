@@ -4,10 +4,11 @@ import { apiGet } from './api/client'
 import { StickyScrollbar } from './components/StickyScrollbar'
 import { buildMonthlyPointagesHtml, dayScans } from './utils/monthlyPointagesPdf'
 import { printHtml } from './utils/timetablePrint'
+import { LoadingProgress } from './components/LoadingProgress'
 
 const PAGE_LIMIT = 500
 
-export function MonthlyPointagesView({ language, school, initialMonth = '' }) {
+export function MonthlyPointagesView({ language, school, initialMonth = '', personnelType = '' }) {
   const fr = language !== 'en'
   const [schools, setSchools] = useState([])
   const [departments, setDepartments] = useState([])
@@ -23,6 +24,16 @@ export function MonthlyPointagesView({ language, school, initialMonth = '' }) {
   const [view, setView] = useState('compact')
   const [error, setError] = useState('')
   const tableScrollRef = useRef(null)
+  const visibleDepartments = useMemo(
+    () => departments.filter((item) => !personnelType || item.personnelType === personnelType),
+    [departments, personnelType],
+  )
+
+  useEffect(() => {
+    if (personnelType && selectedDepartment && departments.length && !visibleDepartments.some((item) => item.nom === selectedDepartment)) {
+      setSelectedDepartment('')
+    }
+  }, [departments, personnelType, selectedDepartment, visibleDepartments])
 
   useEffect(() => {
     let active = true
@@ -85,6 +96,7 @@ export function MonthlyPointagesView({ language, school, initialMonth = '' }) {
         offset: '0',
       })
       if (selectedSchool) params.set('ecole', selectedSchool)
+      if (personnelType) params.set('personnelType', personnelType)
       if (selectedDepartment) params.set('departement', selectedDepartment)
       if (search.trim()) params.set('search', search.trim())
       apiGet(`/api/pointages/?${params}`, { signal: controller.signal })
@@ -96,7 +108,7 @@ export function MonthlyPointagesView({ language, school, initialMonth = '' }) {
       window.clearTimeout(timer)
       controller.abort()
     }
-  }, [selectedMonth, selectedSchool, selectedDepartment, search])
+  }, [selectedMonth, selectedSchool, personnelType, selectedDepartment, search])
 
   const dayCount = useMemo(() => {
     if (!selectedMonth) return 31
@@ -119,6 +131,7 @@ export function MonthlyPointagesView({ language, school, initialMonth = '' }) {
           offset: String(offset),
         })
         if (selectedSchool) params.set('ecole', selectedSchool)
+        if (personnelType) params.set('personnelType', personnelType)
         if (selectedDepartment) params.set('departement', selectedDepartment)
         if (search.trim()) params.set('search', search.trim())
         const page = await apiGet(`/api/pointages/?${params}`)
@@ -146,6 +159,7 @@ export function MonthlyPointagesView({ language, school, initialMonth = '' }) {
         offset: String(result.rows.length),
       })
       if (selectedSchool) params.set('ecole', selectedSchool)
+      if (personnelType) params.set('personnelType', personnelType)
       if (selectedDepartment) params.set('departement', selectedDepartment)
       if (search.trim()) params.set('search', search.trim())
       const page = await apiGet(`/api/pointages/?${params}`)
@@ -192,7 +206,7 @@ export function MonthlyPointagesView({ language, school, initialMonth = '' }) {
         <label className="flex flex-col gap-1 text-[11px] font-semibold text-muted"><span>{fr ? 'Département' : 'Department'}</span>
           <select className={selectClass} aria-label={fr ? 'Département' : 'Department'} value={selectedDepartment} onChange={(event) => setSelectedDepartment(event.target.value)}>
             <option value="">{fr ? 'Tous' : 'All'}</option>
-            {departments.map((item) => <option key={item.id} value={item.nom}>{item.nom}</option>)}
+            {visibleDepartments.map((item) => <option key={item.id} value={item.nom}>{item.nom}</option>)}
           </select>
         </label>
         <label className="flex flex-col gap-1 text-[11px] font-semibold text-muted"><span>{fr ? 'Mois' : 'Month'}</span>
@@ -205,7 +219,8 @@ export function MonthlyPointagesView({ language, school, initialMonth = '' }) {
         </label>
       </div>
       {error && <p className="app-error mx-4" role="alert">{error}</p>}
-      {loading && <p className="px-4 pb-2 text-xs text-muted" aria-live="polite">{fr ? 'Chargement…' : 'Loading…'}</p>}
+      {loading && <LoadingProgress fr={fr} className="mx-4 mb-2" label={fr ? 'Chargement du relevé mensuel…' : 'Loading the monthly report…'} estimatedSeconds={3} />}
+      {exporting && <LoadingProgress fr={fr} className="mx-4 mb-2" label={fr ? 'Préparation du PDF…' : 'Preparing the PDF…'} estimatedSeconds={4} />}
       <div ref={tableScrollRef} className="max-h-[70vh] overflow-auto overscroll-contain border-t border-line" tabIndex={0} role="region" aria-label={fr ? 'Pointages mensuels' : 'Monthly attendance'}>
         <table className="w-max min-w-full border-separate border-spacing-0 text-xs">
           <thead><tr>

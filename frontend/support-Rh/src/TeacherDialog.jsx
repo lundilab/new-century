@@ -277,7 +277,7 @@ export function TeacherDialog({ fr, school, month, teacherId, personnelType = 'c
   const tableDays = useMemo(() => days.filter((day) => day.status !== 'UPCOMING' && (!filter || day.status === filter)), [days, filter])
   const selected = days.find((day) => day.date === selectedDay)
   const daily = data?.mode === 'daily'
-  const withStatus = hasEmploymentStatus(personnelType)
+  const withStatus = hasEmploymentStatus(personnelType, school)
   // Libellés : « jours de cours » (EDT) ou « jours ouvrés » (Administration).
   const dayWord = daily ? (fr ? 'jours ouvrés' : 'working days') : (fr ? 'jours de cours' : 'course days')
   const startWord = daily ? (fr ? `l’heure de début (${data.dailyStart})` : `start time (${data.dailyStart})`) : (fr ? 'le 1er cours' : '1st lesson')

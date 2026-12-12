@@ -45,6 +45,7 @@ beforeEach(() => {
     }
     return new Response('{}', { status: 404 })
   })
+
   vi.stubGlobal('fetch', fetchMock)
 })
 afterEach(cleanup)
@@ -73,6 +74,21 @@ async function dropFile() {
 }
 
 describe('Vue d’ensemble : école → fichier → résultat', () => {
+  it('propose Aide seulement pour NCBS et NCIIBS', () => {
+    const schools = [
+      { code: 'NCBS', name: 'NCBS' },
+      { code: 'NCIIBS', name: 'NCIIBS' },
+      { code: 'NCIL', name: 'NCIL' },
+    ]
+    open({ schools })
+    fireEvent.click(screen.getByRole('radio', { name: /^NCBS/ }))
+    expect(screen.getByRole('radio', { name: 'Aide' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('radio', { name: /^NCIIBS/ }))
+    expect(screen.getByRole('radio', { name: 'Aide' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('radio', { name: /^NCIL/ }))
+    expect(screen.queryByRole('radio', { name: 'Aide' })).toBeNull()
+  })
+
   it('impose de choisir l’école avant le fichier', () => {
     open()
     expect(screen.getByText('Choisissez d’abord une école.')).toBeTruthy()
@@ -82,9 +98,9 @@ describe('Vue d’ensemble : école → fichier → résultat', () => {
 
   const syncBodies = () => fetchMock.mock.calls.filter(([url]) => url === '/api/rh/pointages/synchroniser/').map(([, init]) => JSON.parse(init.body))
 
-  it('tout synchroniser : 4 écoles, 4 catégories, mois analysé', async () => {
+  it('tout synchroniser : écoles et catégories configurées, mois analysé', async () => {
     const handlers = open()
-    fireEvent.click(screen.getByRole('button', { name: 'Tout synchroniser · 4 écoles, 4 catégories · 2026-10' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Tout synchroniser · 4 écoles, catégories configurées · 2026-10' }))
     await waitFor(() => expect(handlers.onImported).toHaveBeenCalledWith({
       id: 12, department: 'NCIL', month: '2026-11', personnelType: 'collaborator',
     }))
@@ -116,7 +132,7 @@ describe('Vue d’ensemble : école → fichier → résultat', () => {
     fireEvent.click(screen.getByRole('radio', { name: /NCIL — Secondaire anglophone/ }))
     await dropFile()
     fireEvent.keyDown(document.activeElement || document.body, { key: 'Escape' })
-    fireEvent.click(screen.getByRole('button', { name: 'Tout synchroniser · 4 écoles, 4 catégories · 2026-11' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Tout synchroniser · 4 écoles, catégories configurées · 2026-11' }))
     await waitFor(() => expect(syncBodies()).toEqual([{ mois: '2026-11' }]))
   })
 

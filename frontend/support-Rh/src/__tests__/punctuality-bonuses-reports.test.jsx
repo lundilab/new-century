@@ -100,7 +100,7 @@ let fetchMock
 let policy
 beforeEach(() => {
   vi.mocked(printHtml).mockClear()
-  policy = { standardStart: '08:00', graceMinutes: 10 }
+  policy = { standardStart: '08:00', graceMinutes: 10, source: 'general', general: { standardStart: '08:00', graceMinutes: 10 }, rules: [] }
   nextBonusId = 100
   bonusDb = [
     bonus(50, 'B', 'PUNCTUALITY', 'Prime de ponctualité 2026-10', '15000.00', '2026-10-31'),
@@ -231,14 +231,35 @@ describe('Module Ponctualité', () => {
     expect(document.querySelectorAll('.pq-table tbody tr .pq-person-link')).toHaveLength(3)
   })
 
-  it('règle le délai de grâce et recharge le classement', async () => {
-    render(<PunctualityView language="fr" school="NCIL" canManagePolicy />)
+  it('règle le retard pour l’école et la catégorie choisies', async () => {
+    render(<PunctualityView language="fr" school="NCBS" initialPersonnelType="administration" canManagePolicy />)
     await screen.findByLabelText('Indicateurs de ponctualité')
+    expect((await screen.findByLabelText('Heure de début de journée')).value).toBe('08:00')
+    fireEvent.change(screen.getByLabelText('Heure de début de journée'), { target: { value: '07:30' } })
     fireEvent.change(screen.getByLabelText('Délai de grâce en minutes'), { target: { value: '15' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Enregistrer la règle' }))
-    await screen.findByText(/Délai de grâce enregistré : 15 min/)
+    fireEvent.click(screen.getByRole('button', { name: 'Enregistrer pour NCBS · Administration' }))
+    await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(true))
     const patch = fetchMock.mock.calls.find(([, init]) => init?.method === 'PATCH')
-    expect(JSON.parse(patch[1].body)).toEqual({ graceMinutes: 15 })
+    expect(JSON.parse(patch[1].body)).toEqual({ school: 'NCBS', personnelType: 'administration', standardStart: '07:30', graceMinutes: 15 })
+  })
+
+  it('enseignants de NCIL : heure fixe des permanents, minutes avant le cours des vacataires', async () => {
+    render(<PunctualityView language="fr" school="NCIL" initialPersonnelType="collaborator" canManagePolicy />)
+    await screen.findByLabelText('Délai de grâce en minutes')
+    // Par défaut : permanents au début du cours, pas de champ d'heure.
+    expect(screen.queryByLabelText('Heure d’arrivée des permanents')).toBeNull()
+    expect(screen.getByText(/Permanents : début du cours · Vacataires : début du cours/)).toBeTruthy()
+    // Permanents : heure fixe 07:10 ; vacataires : 10 min avant leur cours.
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Heure d’arrivée fixe' }))
+    fireEvent.change(screen.getByLabelText('Heure d’arrivée des permanents'), { target: { value: '07:10' } })
+    fireEvent.change(screen.getByLabelText('Minutes de pointage avant le cours des vacataires'), { target: { value: '10' } })
+    expect(screen.getByText(/permanents attendus à 07:10 ; un vacataire qui a cours à 10:00 doit pointer avant 09:50/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Enregistrer pour NCIL · Collaborateur' }))
+    await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(true))
+    const patch = fetchMock.mock.calls.find(([, init]) => init?.method === 'PATCH')
+    expect(JSON.parse(patch[1].body)).toEqual(expect.objectContaining({
+      school: 'NCIL', personnelType: 'collaborator', standardStart: '07:10', leadMinutes: 10, permanentFixedStart: true,
+    }))
   })
 
   it('sans droit : pas de réglage', async () => {

@@ -9,6 +9,7 @@ from calendar import monthrange
 from datetime import date, time
 from http.cookiejar import CookieJar
 from pathlib import Path
+from time import sleep
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urljoin, urlsplit
 from urllib.request import HTTPCookieProcessor, Request, build_opener
@@ -23,13 +24,21 @@ from .schools import allowed_school_codes, canonical_school_code
 
 logger = logging.getLogger(__name__)
 
+NCSS_UNREACHABLE = 'La pointeuse NCSS ne répond pas pour le moment (réseau ou service indisponible). Réessayez dans quelques minutes.'
+
 TARGET_SCHOOLS = frozenset({'NCBS', 'NCIL', 'NCIIBS', 'NCILII'})
+AIDE_SCHOOLS = frozenset({'NCBS', 'NCIIBS'})
 DEPARTMENT_RULES = (
     ('administration', re.compile(r'administration', re.IGNORECASE)),
     ('driver', re.compile(r'driver', re.IGNORECASE)),
     ('cleaning', re.compile(r'cleaner', re.IGNORECASE)),
     ('collaborator', re.compile(r'primary|enseignant|teacher', re.IGNORECASE)),
 )
+AIDE_DEPARTMENT = re.compile(
+    r'\b(?:kindergartens?|kindergardens?|auxiliar(?:y|ies)|auxillar(?:y|ies))\b',
+    re.IGNORECASE,
+)
+NURSERY_DEPARTMENT = re.compile(r'\bnurser(?:y|ies)\b', re.IGNORECASE)
 DATE_COLUMN = re.compile(r'^day-(\d{4}-\d{2}-\d{2})$', re.IGNORECASE)
 MONTH_PATTERN = re.compile(r'^\d{4}-(0[1-9]|1[0-2])$')
 SCHOOL_PATTERN = re.compile(
@@ -44,6 +53,18 @@ class ImportFileError(ValueError):
 
 class NcssSyncError(ValueError):
     """Le service NCSS n'a pas fourni un relevé exploitable."""
+
+
+def _department_type(department, school_code):
+    if school_code in AIDE_SCHOOLS and AIDE_DEPARTMENT.search(department):
+        return 'aide'
+    department_type = next(
+        (personnel_type for personnel_type, pattern in DEPARTMENT_RULES if pattern.search(department)),
+        None,
+    )
+    if department_type is None and school_code in AIDE_SCHOOLS and NURSERY_DEPARTMENT.search(department):
+        return 'collaborator'
+    return department_type
 
 
 def _key(value):
@@ -152,10 +173,7 @@ def read_export(path, original_name):
         department = str(_find_value(row, 'Departement', 'Department', 'departmentName') or '').strip()
         code = str(_find_value(row, 'Code', 'Staff Code', 'staffNumber', 'Matricule') or '').strip()
         name = str(_find_value(row, 'Nom', 'Name', 'staffName') or '').strip()
-        department_type = next(
-            (personnel_type for personnel_type, pattern in DEPARTMENT_RULES if pattern.search(department)),
-            None,
-        )
+        department_type = _department_type(department, school_code)
         reason = ''
         if school_code not in TARGET_SCHOOLS:
             reason = 'ecole non ciblee'
@@ -239,10 +257,7 @@ def import_records(records, month, month_id, user, filename):
             raise ImportFileError(f'Votre compte ne peut pas importer les donnees de {school_code}.')
         department_name = row['department'].strip()
         personnel_type = row['personnelType']
-        if school_code not in TARGET_SCHOOLS or not any(
-            kind == personnel_type and pattern.search(department_name)
-            for kind, pattern in DEPARTMENT_RULES
-        ):
+        if school_code not in TARGET_SCHOOLS or _department_type(department_name, school_code) != personnel_type:
             raise ImportFileError('Le fichier contient une ecole ou un departement hors perimetre.')
         school = schools.get(school_code)
         if school is None:
@@ -369,10 +384,23 @@ def import_records(records, month, month_id, user, filename):
                 staff__school=schools[school_code],
                 staff__personnel_type=personnel_type,
             ).exclude(staff__staff_code__in=people).delete()
+        deactivated = []
+        if month == current_month():
+            # Liste ACTUELLE de la pointeuse (2026-12-01) : une personne qui n'y est
+            # plus pour son école et sa catégorie devient inactive (fiche et
+            # historique conservés) ; si elle y revient, l'import la réactive.
+            for (school_code, personnel_type), people in grouped.items():
+                gone = Staff.objects.filter(
+                    school=schools[school_code], personnel_type=personnel_type,
+                    is_active=True, is_hidden=False,
+                ).exclude(staff_code__in=people)
+                deactivated.extend(f'{school_code} · {code} · {name}' for code, name in gone.values_list('staff_code', 'name'))
+                gone.update(is_active=False)
     return {
         'month': month,
         'rowsImported': sum(len(people) for people in grouped.values()),
         'imports': results,
+        'deactivatedStaff': deactivated,
     }
 
 
@@ -417,10 +445,7 @@ def discover_departments(payload):
         if school_code not in TARGET_SCHOOLS:
             school_code = ''
 
-        department_type = next(
-            (kind for kind, pattern in DEPARTMENT_RULES if pattern.search(label)),
-            None,
-        )
+        department_type = _department_type(label, school_code)
         remote_id = _remote_id(node)
         if school_code and department_type and remote_id and label:
             found[(school_code, remote_id)] = {
@@ -531,7 +556,7 @@ class NcssClient:
             headers['Cookie'] = self.session_cookie.removeprefix('Cookie:').strip()
         request = Request(url, data=body, headers=headers)
         try:
-            with self.opener.open(request, timeout=30) as response:
+            with self._open(request) as response:
                 final_path = urlsplit(response.geturl()).path.rstrip('/').lower()
                 if re.search(r'/(?:login|tologin)(?:/|$)', final_path):
                     if path.rstrip('/').lower() == 'login/emaillogin':
@@ -551,8 +576,22 @@ class NcssClient:
         except (URLError, TimeoutError) as exc:
             # Detail reseau (hote, adresse) dans les journaux seulement.
             logger.warning('Connexion NCSS impossible : %s', exc)
-            raise NcssSyncError('Connexion au serveur NCSS impossible (réseau ou serveur indisponible).') from exc
+            raise NcssSyncError(NCSS_UNREACHABLE) from exc
         return payload
+
+    def _open(self, request, attempts=2):
+        """Ouvre la requete ; une coupure ou un delai depasse (frequents vers
+        yunatt.com) est retente une fois apres une courte pause."""
+        for attempt in range(1, attempts + 1):
+            try:
+                return self.opener.open(request, timeout=30)
+            except HTTPError:
+                raise
+            except (URLError, TimeoutError) as exc:
+                if attempt == attempts:
+                    raise
+                logger.info('NCSS ne repond pas (%s), nouvelle tentative.', exc)
+                sleep(2)
 
     def _login(self):
         if not self.username and not self.password:

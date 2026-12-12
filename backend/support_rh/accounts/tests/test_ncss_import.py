@@ -59,6 +59,41 @@ class NcssDepartmentDiscoveryTests(ApiTestCase):
             },
         )
 
+    def test_discovers_nursery_primary_and_aides_only_for_ncbs_and_nciibs(self):
+        found = discover_departments({
+            'data': [
+                {'name': 'NCBS', 'children': [
+                    {'id': 100, 'name': 'Nursery'},
+                    {'id': 101, 'name': 'Primary'},
+                    {'id': 102, 'name': 'Kindergarden'},
+                    {'id': 103, 'name': 'Auxillary'},
+                ]},
+                {'name': 'NC2BS', 'children': [
+                    {'id': 200, 'name': 'Nursery'},
+                    {'id': 201, 'name': 'Primary'},
+                    {'id': 202, 'name': 'Kindergarten'},
+                    {'id': 203, 'name': 'Auxiliary'},
+                ]},
+                {'name': 'NCIL', 'children': [
+                    {'id': 300, 'name': 'Nursery'},
+                    {'id': 301, 'name': 'Kindergarden'},
+                ]},
+            ],
+        })
+        self.assertEqual(
+            {(item['school'], item['department'], item['personnelType']) for item in found},
+            {
+                ('NCBS', 'Nursery', 'collaborator'),
+                ('NCBS', 'Primary', 'collaborator'),
+                ('NCBS', 'Kindergarden', 'aide'),
+                ('NCBS', 'Auxillary', 'aide'),
+                ('NCIIBS', 'Nursery', 'collaborator'),
+                ('NCIIBS', 'Primary', 'collaborator'),
+                ('NCIIBS', 'Kindergarten', 'aide'),
+                ('NCIIBS', 'Auxiliary', 'aide'),
+            },
+        )
+
     def test_fetch_paginates_279_rows_in_batches_and_uses_the_active_month_id(self):
         calls = []
 
@@ -151,6 +186,36 @@ class NcssDepartmentDiscoveryTests(ApiTestCase):
             self.assertIsNone(request.get_header('Cookie'))
             self.assertTrue(client.authenticated)
 
+    def test_timeout_is_retried_once_then_reported_clearly(self):
+        class OkResponse:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def geturl(self):
+                return 'http://www.yunatt.com:82/cardRecord/monthIndex'
+
+            def read(self):
+                return b'ok'
+
+        client = NcssClient()
+        with (
+            mock.patch('accounts.ncss_import.sleep'),
+            mock.patch.object(client.opener, 'open', side_effect=[TimeoutError('timed out'), OkResponse()]) as opened,
+        ):
+            self.assertEqual(client._request('cardRecord/monthIndex'), b'ok')
+        self.assertEqual(opened.call_count, 2)
+
+        with (
+            mock.patch('accounts.ncss_import.sleep'),
+            mock.patch.object(client.opener, 'open', side_effect=TimeoutError('timed out')),
+            self.assertLogs('accounts.ncss_import', level='WARNING'),
+            self.assertRaisesMessage(NcssSyncError, 'La pointeuse NCSS ne répond pas'),
+        ):
+            client._request('cardRecord/monthIndex')
+
     def test_login_requires_both_credentials(self):
         with override_settings(
             NCSS_USERNAME='ncss-user@example.test',
@@ -219,6 +284,50 @@ class NcssImportApiTests(ApiTestCase):
         departments = self.client.get('/api/departements?ecole=NCIL').json()['departements']
         self.assertIn('Teachers', {item['nom'] for item in departments})
         self.assertIn('2026-11', self.client.get('/api/mois').json()['mois'])
+
+    def test_upload_imports_ncbs_and_nc2bs_nursery_primary_and_aide_categories(self):
+        content = (
+            '\ufeffEcole;Departement;Code;Nom;day-2026-11-01\n'
+            'NCBS;Nursery;NCBS-N-01;Nursery Staff;07:00\n'
+            'NCBS;Primary;NCBS-P-01;Primary Staff;07:05\n'
+            'NCBS;Kindergarden;NCBS-A-01;Kindergarten Aide;07:10\n'
+            'NCBS;Auxillary;NCBS-A-02;Auxiliary Aide;07:15\n'
+            'NC2BS;Nursery;NC2BS-N-01;Nursery Staff Two;07:20\n'
+            'NC2BS;Primary;NC2BS-P-01;Primary Staff Two;07:25\n'
+            'NC2BS;Kindergarten;NC2BS-A-01;Kindergarten Aide Two;07:30\n'
+            'NC2BS;Auxiliary;NC2BS-A-02;Auxiliary Aide Two;07:35\n'
+            'NCIL;Nursery;NCIL-N-01;Out of Scope;07:40\n'
+        ).encode()
+        response = self.client.post(
+            '/api/import/',
+            {'file': SimpleUploadedFile('TOUT_2026-11.csv', content, content_type='text/csv')},
+        )
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual(response.json()['rowsImported'], 8)
+        self.assertEqual(
+            set(Staff.objects.values_list('school__code', 'personnel_type')),
+            {
+                ('NCBS', 'collaborator'),
+                ('NCBS', 'aide'),
+                ('NCIIBS', 'collaborator'),
+                ('NCIIBS', 'aide'),
+            },
+        )
+        self.assertFalse(Staff.objects.filter(staff_code='NCIL-N-01').exists())
+        aides = self.client.get('/api/pointages/?mois=2026-11&ecole=NCBS&personnelType=aide')
+        self.assertEqual(
+            {row['code'] for row in aides.json()['rows']},
+            {'NCBS-A-01', 'NCBS-A-02'},
+        )
+        collaborators = self.client.get(
+            '/api/pointages/?mois=2026-11&ecole=NCBS&personnelType=collaborator'
+        )
+        self.assertEqual(
+            {row['code'] for row in collaborators.json()['rows']},
+            {'NCBS-N-01', 'NCBS-P-01'},
+        )
+        invalid_category = self.client.get('/api/pointages/?mois=2026-11&personnelType=unknown')
+        self.assertEqual(invalid_category.status_code, 400)
 
     def test_reimport_upserts_existing_employee_date_and_search_returns_all_80_rows(self):
         self.assertEqual(self.upload().status_code, 201)

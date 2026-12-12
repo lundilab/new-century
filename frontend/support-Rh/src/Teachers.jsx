@@ -11,6 +11,7 @@ import { OFFICIAL_DEPARTMENTS, readStoredSchool, storeSchool } from './utils/sch
 import { initials } from './utils/teacherViz'
 import { apiGet, apiSend } from './api/client'
 import { monthOptions } from './utils/months'
+import { MonthOptions } from './components/MonthSelect'
 
 const FILTERS = [
   ['ALL', 'Tous', 'All'],
@@ -143,7 +144,7 @@ export function TeachersView({ language, schools, school: appSchool, onSchool, c
   const data = result.key.startsWith(`${school}|${personnelType}|`) ? result.data : null
   const teachers = useMemo(() => data?.teachers ?? [], [data])
   const mode = data?.mode || (personnelType === 'administration' ? 'daily' : 'timetable')
-  const withStatus = hasEmploymentStatus(personnelType)
+  const withStatus = hasEmploymentStatus(personnelType, school)
   const typeLabel = personnelTypeLabel(personnelType, fr)
   const filters = FILTERS.filter(([value]) => mode === 'timetable' || !TIMETABLE_FILTERS.has(value))
   const activeFilter = filters.some(([value]) => value === filter) ? filter : 'ALL'
@@ -253,7 +254,7 @@ export function TeachersView({ language, schools, school: appSchool, onSchool, c
           {monthOptions(month, data?.months).length > 0 && (
             <label className="tc-month"><span>{fr ? 'Mois' : 'Month'}</span>
               <select value={month || data.import?.month || ''} onChange={(event) => setMonth(event.target.value)}>
-                {monthOptions(month, data?.months).map((item) => <option key={item} value={item}>{item}</option>)}
+                <MonthOptions months={monthOptions(month, data?.months)} fr={fr} />
               </select>
             </label>
           )}
@@ -261,7 +262,7 @@ export function TeachersView({ language, schools, school: appSchool, onSchool, c
       </section>
 
       <section className="panel tc-categories">
-        <PersonnelTypePicker fr={fr} value={personnelType} counts={data?.categoryCounts || result.data?.categoryCounts} onChange={chooseType} />
+        <PersonnelTypePicker fr={fr} school={school} value={personnelType} counts={data?.categoryCounts || result.data?.categoryCounts} onChange={chooseType} />
       </section>
 
       <section className="panel tc-toolbar">

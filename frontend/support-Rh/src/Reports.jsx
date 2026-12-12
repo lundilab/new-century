@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, Archive, Check, ClipboardList, Columns3, Eye, FileText, RefreshCw, Search, X } from 'lucide-react'
-import { apiGet } from './api/client'
+import { AlertTriangle, Archive, Check, ClipboardList, Columns3, Eye, FileText, Search, X } from 'lucide-react'
+import { apiGet, apiSend } from './api/client'
 import { Modal } from './components/Modal'
 import { SpecialDaysCalendar } from './components/SpecialDaysCalendar'
 import { PersonnelTypePicker } from './components/PersonnelTypePicker'
 import { ReportTable } from './components/ReportTable'
 import { ShowMore } from './components/ShowMore'
 import { useShowMore } from './hooks/useShowMore'
-import { hasEmploymentStatus, personnelTypeLabel, PERSONNEL_TYPES, readStoredPersonnelType, storePersonnelType } from './utils/personnelTypes'
+import { hasEmploymentStatus, personnelTypeLabel, PERSONNEL_TYPES, personnelTypesForSchool, readStoredPersonnelType, storePersonnelType } from './utils/personnelTypes'
 import { END_OF_DAY, OBSERVATION_TYPES as TYPES, aggregateObservations, observationLabel } from './utils/reportObservations'
 import { monthLabel, monthOptions } from './utils/months'
 import { employmentPluralLabel } from './utils/employment'
@@ -16,6 +16,8 @@ import { availableColumns, columnLabel, selectedColumns } from './utils/reportCo
 import { printHtml } from './utils/timetablePrint'
 import { buildQuickReportsHtml, groupQuickReportsBySchool } from './utils/quickReports'
 import { currentMonth } from './utils/school'
+import { LoadingProgress } from './components/LoadingProgress'
+import { MonthChecklist } from './components/MonthChecklist'
 
 // Statuts : « Vacants » pour le service d'entretien, « Vacataires » ailleurs.
 const EMPLOYMENT_VALUES = ['', 'permanent', 'vacataire']
@@ -27,7 +29,15 @@ const QUICK_SCHOOL_CODES = [
   { code: 'NCIIBS', label: 'NC2BS', aliases: ['NC2BS'] },
 ]
 // Filtre global : irrégularités, tout le personnel pointé, ou jamais pointé depuis le début du mois.
-const SCOPES = [['irregular', 'Irrégularités uniquement', 'Irregularities only'], ['punched-irregular', 'Irrégularités + pointage', 'Irregularities + punch'], ['all', 'Tout le personnel', 'All personnel'], ['never', 'Jamais pointé depuis le début du mois', 'Never punched this month']]
+// Deux filtres distincts (demande du 2026-12-01), comme les rapports rapides.
+const SCOPES = [['punched-irregular', 'Irrégularités', 'Irregularities'], ['never', 'Jamais venu', 'Never attended']]
+// Ce que montre chaque filtre (affiché sous les boutons et en infobulle).
+const SCOPE_HELP = {
+  'punched-irregular': ['Les personnes qui ont pointé au moins une fois sur la période et qui ont des irrégularités : absence, cours manqué, retard, départ anticipé, pointage unique ou sans fin.',
+    'People who punched at least once in the period and have irregularities.'],
+  never: ['Les personnes actuellement dans la pointeuse qui n’ont aucun pointage sur la période choisie (relisez la pointeuse pour des données à jour).',
+    'People currently in the punch clock with no punch in the selected period.'],
+}
 // Tableau à l'écran : le code est sous le nom, le nombre dans le résumé.
 const SCREEN_COLUMNS = ['name', 'status', 'observation', 'dates', 'time', 'punches', 'followUp', 'regularization', 'regularizedBy']
 const fullDate = (iso) => `${iso.slice(8, 10)}/${iso.slice(5, 7)}/${iso.slice(0, 4)}`
@@ -60,7 +70,7 @@ export function ReportsView({ language, school, schools = [], initialMonth = '',
   const fr = language !== 'en'
   const [personnelType, setPersonnelType] = useState(() => initialPersonnelType || readStoredPersonnelType())
   const [employment, setEmployment] = useState('')
-  const [scope, setScope] = useState('irregular')
+  const [scope, setScope] = useState('punched-irregular')
   // Mois global (Vue d'ensemble) au départ ; un changement ici reste local au module.
   const [month, setMonth] = useState(initialMonth)
   const [selectedMonths, setSelectedMonths] = useState(null)
@@ -69,19 +79,21 @@ export function ReportsView({ language, school, schools = [], initialMonth = '',
   const [selectedTypes, setSelectedTypes] = useState(() => new Set())
   const [query, setQuery] = useState('')
   const [reportTitle, setReportTitle] = useState('')
-  const [validatedTitle, setValidatedTitle] = useState({ title: '', context: '' })
+  const [validatedTitle, setValidatedTitle] = useState({ title: '' })
   const [previewOpen, setPreviewOpen] = useState(false)
-  // Colonnes de l'aperçu et du PDF : brouillon (cases) puis appliquées
-  // par « Actualiser la visualisation ». null = toutes les colonnes.
+  // Colonnes de l'aperçu et du PDF, appliquées dès qu'on coche. null = toutes.
   const [appliedColumns, setAppliedColumns] = useState(null)
-  const [columnDraft, setColumnDraft] = useState(null)
   const [specialSelection, setSpecialSelection] = useState({ key: '', dates: [] })
   const [specialRevision, setSpecialRevision] = useState(0)
+  const [punchClockRevision, setPunchClockRevision] = useState(0)
+  const [punchClockReading, setPunchClockReading] = useState(false)
+  const [punchClockMessage, setPunchClockMessage] = useState({ text: '', error: false })
   const [result, setResult] = useState({ key: '', data: null, error: '' })
   const [printError, setPrintError] = useState(false)
   const [quickOpen, setQuickOpen] = useState(false)
   const [quickMode, setQuickMode] = useState('irregular')
-  const [quickMonth, setQuickMonth] = useState(initialMonth || currentMonth())
+  // Mois proposé par défaut s'il a un relevé, sinon le plus récent disponible.
+  const quickMonth = initialMonth || currentMonth()
   const [quickAvailableMonths, setQuickAvailableMonths] = useState([])
   const [quickMonths, setQuickMonths] = useState([])
   const [quickWeeks, setQuickWeeks] = useState(() => new Set())
@@ -92,6 +104,8 @@ export function ReportsView({ language, school, schools = [], initialMonth = '',
   const [quickGenerated, setQuickGenerated] = useState(false)
   const [quickLoading, setQuickLoading] = useState(false)
   const [quickError, setQuickError] = useState('')
+  const [quickStep, setQuickStep] = useState('')
+  const [quickReadInfo, setQuickReadInfo] = useState(null)
   const schoolCodes = new Set(schools.map((item) => String(item.code || '').toUpperCase()))
   const quickSchools = QUICK_SCHOOL_CODES.flatMap((schoolCode) => {
     const accessibleSchool = schools.find((item) => String(item.code || '').toUpperCase() === schoolCode.code)
@@ -100,10 +114,10 @@ export function ReportsView({ language, school, schools = [], initialMonth = '',
       ? [{ ...accessibleSchool, code: schoolCode.code, reportLabel: schoolCode.label }]
       : []
   })
-  const withStatus = hasEmploymentStatus(personnelType)
+  const withStatus = hasEmploymentStatus(personnelType, school)
   const statusFilter = withStatus ? employment : ''
   const monthKey = selectedMonths === null ? month : selectedMonths.join(',')
-  const requestKey = `${school}|${personnelType}|${statusFilter}|${monthKey}|${specialRevision}`
+  const requestKey = `${school}|${personnelType}|${statusFilter}|${monthKey}|${specialRevision}|${punchClockRevision}`
 
   useEffect(() => {
     let cancelled = false
@@ -152,8 +166,12 @@ export function ReportsView({ language, school, schools = [], initialMonth = '',
     // Aucun pointage sur toute la période choisie (depuis le 1er du mois).
     if (scope === 'never') {
       return (data?.staff ?? [])
-        .filter((person) => person.inLatestRoster !== false && !person.hasPunch && matchesNeedle(person))
-        .map((person) => staffRow(person, { neverPunched: true, since: activeMonths[0] ? `${activeMonths[0]}-01` : '', until: lastEvaluated }))
+        .filter((person) => person.inCurrentRoster !== false && !person.hasPunch && matchesNeedle(person))
+        .map((person) => staffRow(person, {
+          neverPunched: true,
+          since: activeMonths[0] ? `${activeMonths[0]}-01` : '',
+          until: lastEvaluated,
+        }))
         .sort((a, b) => a.name.localeCompare(b.name, 'fr') || a.staffCode.localeCompare(b.staffCode, 'fr'))
     }
     const matching = rows.filter((row) => {
@@ -162,20 +180,10 @@ export function ReportsView({ language, school, schools = [], initialMonth = '',
       monday.setUTCDate(monday.getUTCDate() - ((monday.getUTCDay() + 6) % 7))
       return selectedWeeks.has(monday.toISOString().slice(0, 10))
     })
+    // Irrégularités : seulement les personnes qui ont pointé au moins une fois.
     const groups = aggregateObservations(matching, selectedTypes, includeYear, personnelType)
-    if (scope === 'punched-irregular') {
-      const punchedCodes = new Set((data?.staff ?? []).filter((person) => person.hasPunch).map((person) => person.staffCode))
-      return groups.filter((group) => punchedCodes.has(group.staffCode))
-    }
-    if (scope !== 'all') return groups
-    const pointed = (data?.staff ?? []).filter((person) => person.hasPunch)
-    const pointedCodes = new Set(pointed.map((person) => person.staffCode))
-    const pointedGroups = groups.filter((group) => pointedCodes.has(group.staffCode))
-    const groupedCodes = new Set(pointedGroups.map((group) => group.staffCode))
-    const others = pointed
-      .filter((person) => matchesNeedle(person) && !groupedCodes.has(person.staffCode))
-      .map((person) => staffRow(person, { present: personnelType === 'collaborator' }))
-    return [...pointedGroups, ...others].sort((a, b) => a.name.localeCompare(b.name, 'fr') || a.staffCode.localeCompare(b.staffCode, 'fr'))
+    const punchedCodes = new Set((data?.staff ?? []).filter((person) => person.hasPunch).map((person) => person.staffCode))
+    return groups.filter((group) => punchedCodes.has(group.staffCode))
   // activeMonths est dérivé de monthKey / data (déjà dans les dépendances).
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rows, data?.staff, selectedTypes, query, includeYear, selectedWeeks, scope, personnelType, monthKey, lastEvaluated])
@@ -183,12 +191,10 @@ export function ReportsView({ language, school, schools = [], initialMonth = '',
   const pager = useShowMore(visible, 25, `${requestKey}|${selectionKey}|${query}|${scope}`)
   const shownDays = visible.reduce((total, group) => total + group.entries.length, 0)
   const shownPeople = new Set(visible.map((group) => group.staffCode)).size
-  const weekKey = [...selectedWeeks].sort().join(',')
-  const titleContext = `${requestKey}|${JSON.stringify(imports)}|${selectionKey}|${weekKey}|${query.trim()}|${scope}`
   const normalizedTitle = reportTitle.trim()
-  const titleIsValidated = Boolean(normalizedTitle)
-    && validatedTitle.title === normalizedTitle
-    && validatedTitle.context === titleContext
+  // Titre validé une fois : il le reste tant que son texte ne change pas, même si
+  // l'on modifie mois, semaines, jours spéciaux ou colonnes dans la visualisation.
+  const titleIsValidated = Boolean(normalizedTitle) && validatedTitle.title === normalizedTitle
 
   function toggleType(type) {
     setSelectedTypes((current) => {
@@ -197,6 +203,27 @@ export function ReportsView({ language, school, schools = [], initialMonth = '',
       else next.add(type)
       return next
     })
+  }
+
+  // Relit la pointeuse NCSS (mois affichés + mois en cours) puis recharge le rapport.
+  async function readPunchClock() {
+    setPunchClockReading(true)
+    setPunchClockMessage({ text: '', error: false })
+    try {
+      const read = await apiSend('/api/rh/reports/punch-clock/refresh/', { method: 'POST', json: { months: activeMonths } })
+      const failed = read.months.filter((item) => !item.ok)
+      setPunchClockMessage({
+        text: failed.length
+          ? `${fr ? 'Non relu' : 'Not read'} : ${failed.map((item) => `${monthLabel(item.month, fr)} (${item.error})`).join(' · ')}`
+          : (fr ? 'Pointeuse relue : le rapport utilise ses données actuelles.' : 'Punch clock read: the report uses its current data.'),
+        error: failed.length > 0,
+      })
+      setPunchClockRevision((current) => current + 1)
+    } catch (error) {
+      setPunchClockMessage({ text: error.message, error: true })
+    } finally {
+      setPunchClockReading(false)
+    }
   }
 
   function changeSpecialDays(next) {
@@ -229,23 +256,16 @@ export function ReportsView({ language, school, schools = [], initialMonth = '',
   const statusLabel = withStatus ? employmentChoiceLabel(employment, fr, personnelType) : ''
   const columnChoices = availableColumns(withStatus)
   const appliedKeys = appliedColumns ?? columnChoices.map((column) => column.key)
-  const draftKeys = columnDraft ?? appliedKeys
   const shownColumns = selectedColumns(appliedKeys, withStatus)
-  const sameColumns = (a, b) => columnChoices.every((column) => a.includes(column.key) === b.includes(column.key))
-  const columnsPending = !sameColumns(draftKeys, appliedKeys)
-  const canExport = titleIsValidated && shownColumns.length > 0 && !columnsPending
+  const canExport = titleIsValidated && shownColumns.length > 0
 
+  // Colonnes appliquées tout de suite à l'aperçu et au PDF (au moins une).
   function toggleColumn(key) {
-    setColumnDraft(draftKeys.includes(key) ? draftKeys.filter((item) => item !== key) : [...draftKeys, key])
-  }
-
-  function refreshPreview() {
-    setAppliedColumns(draftKeys)
-    setColumnDraft(null)
+    const next = appliedKeys.includes(key) ? appliedKeys.filter((item) => item !== key) : [...appliedKeys, key]
+    if (selectedColumns(next, withStatus).length) setAppliedColumns(next)
   }
 
   function openPreview() {
-    setColumnDraft(null)
     setPreviewOpen(true)
   }
 
@@ -295,16 +315,16 @@ export function ReportsView({ language, school, schools = [], initialMonth = '',
     setQuickReports([])
     setQuickGenerated(false)
     setQuickOpen(true)
-    if (mode !== 'never') return
-
+    // Les deux rapports rapides portent sur un ou plusieurs mois ayant un relevé.
     setQuickPeriodsLoading(true)
     try {
-      const periods = await Promise.all(quickSchools.flatMap((schoolItem) => PERSONNEL_TYPES.map(async ({ value }) => {
+      const periods = await Promise.all(quickSchools.flatMap((schoolItem) => personnelTypesForSchool(schoolItem.code).map(async ({ value }) => {
         const params = new URLSearchParams({ school: schoolItem.code, personnelType: value })
         const data = await apiGet(`/api/rh/reports/observations/?${params}`)
         return data.months ?? []
       })))
-      const months = [...new Set(periods.flat())].sort().reverse()
+      // Le mois en cours est toujours proposé : il sera relu dans la pointeuse.
+      const months = [...new Set([...periods.flat(), currentMonth()])].sort().reverse()
       setQuickAvailableMonths(months)
       const defaultMonth = months.includes(quickMonth) ? quickMonth : months[0]
       setQuickMonths(defaultMonth ? [defaultMonth] : [])
@@ -341,14 +361,22 @@ export function ReportsView({ language, school, schools = [], initialMonth = '',
   }
 
   async function generateQuickReports() {
-    const reportMonths = quickMode === 'never' ? quickMonths : [quickMonth]
+    const reportMonths = quickMonths
     if (!reportMonths.length || !quickTypes.size || !quickSchools.length) return
     setQuickLoading(true)
     setQuickError('')
     setQuickReports([])
     setQuickGenerated(false)
+    setQuickReadInfo(null)
     try {
-      const requests = quickSchools.flatMap((item) => [...quickTypes].map((type) => ({ school: item, personnelType: type })))
+      // 1. Relire la pointeuse NCSS (mois choisis + mois en cours = liste actuelle).
+      setQuickStep(fr ? 'Lecture de la pointeuse NCSS…' : 'Reading the NCSS punch clock…')
+      const read = await apiSend('/api/rh/reports/punch-clock/refresh/', { method: 'POST', json: { months: reportMonths } })
+      setQuickReadInfo(read)
+      setQuickStep(fr ? 'Préparation des rapports…' : 'Preparing reports…')
+      const requests = quickSchools.flatMap((item) => [...quickTypes]
+        .filter((type) => personnelTypesForSchool(item.code).some((itemType) => itemType.value === type))
+        .map((type) => ({ school: item, personnelType: type })))
       const reports = await Promise.all(requests.map(async ({ school: schoolItem, personnelType: type }) => {
         const params = new URLSearchParams({ school: schoolItem.code, personnelType: type })
         if (reportMonths.length === 1) params.set('month', reportMonths[0])
@@ -357,9 +385,11 @@ export function ReportsView({ language, school, schools = [], initialMonth = '',
         const staffByCode = new Map((data.staff ?? []).map((person) => [person.staffCode, person]))
         const groups = quickMode === 'never'
           ? (data.staff ?? [])
+            // Personnes ACTUELLEMENT dans la pointeuse, sans aucun pointage
+            // pendant les mois / semaines choisis.
             .filter((person) => {
               const punchedDates = person.punchedDates ?? []
-              if (person.inLatestRoster === false) return false
+              if (person.inCurrentRoster === false) return false
               return quickWeeks.size
                 ? !punchedDates.some((date) => quickWeeks.has(weekStartForDate(date)))
                 : !person.hasPunch
@@ -380,11 +410,14 @@ export function ReportsView({ language, school, schools = [], initialMonth = '',
             }))
           : (() => {
             const punchedCodes = new Set((data.staff ?? []).filter((person) => person.hasPunch).map((person) => person.staffCode))
-            return aggregateObservations(data.rows ?? [], new Set(), false, type)
+            // Seules les personnes qui ont pointé au moins une fois sur les mois
+            // choisis : les « jamais venu » ont leur propre rapport.
+            const withStatus = hasEmploymentStatus(type, schoolItem.code)
+            return aggregateObservations(data.rows ?? [], new Set(), reportMonths.length > 1, type)
               .filter((group) => punchedCodes.has(group.staffCode))
               .map((group) => ({
                 ...group,
-                employment: staffByCode.get(group.staffCode)?.employment || group.employment || 'vacataire',
+                employment: withStatus ? (staffByCode.get(group.staffCode)?.employment || group.employment || 'vacataire') : '',
               }))
           })()
         const base = {
@@ -393,7 +426,9 @@ export function ReportsView({ language, school, schools = [], initialMonth = '',
           personnelType: type,
           evaluatedUntil: data.imports ?? (data.import ? [data.import] : []),
         }
-        if (type !== 'cleaning') return [{ ...base, groups }]
+        // Entretien séparé permanent / vacataire seulement là où le statut existe
+        // (pas à NCBS ni NC2BS, sans statut).
+        if (type !== 'cleaning' || !hasEmploymentStatus(type, schoolItem.code)) return [{ ...base, groups }]
         return ['permanent', 'vacataire'].flatMap((status) => {
           const statusGroups = groups.filter((group) => group.employment === status)
           return statusGroups.length ? [{ ...base, employment: status, groups: statusGroups }] : []
@@ -407,13 +442,14 @@ export function ReportsView({ language, school, schools = [], initialMonth = '',
       setQuickError(error.message)
     } finally {
       setQuickLoading(false)
+      setQuickStep('')
     }
   }
 
   function printQuickReports(schoolReports) {
     if (!schoolReports?.reports.length) return
     try {
-      const html = buildQuickReportsHtml(schoolReports.reports, quickMonth, fr)
+      const html = buildQuickReportsHtml(schoolReports.reports, [...quickMonths].sort(), fr)
       printHtml(html, document, { onError: () => setQuickError(fr ? 'Le document PDF n’a pas pu être ouvert. Autorisez l’impression pour ce site puis réessayez.' : 'The PDF could not be opened. Allow printing for this site and try again.') })
       setQuickError('')
     } catch (error) {
@@ -437,7 +473,7 @@ export function ReportsView({ language, school, schools = [], initialMonth = '',
         evaluatedUntil: report.evaluatedUntil,
         selectedWeeks: [...quickWeeks].sort().map((start) => weeksForMonths(quickMonths).find((week) => week.start === start)).filter(Boolean),
         groups: report.groups,
-        withStatus: hasEmploymentStatus(report.personnelType),
+        withStatus: hasEmploymentStatus(report.personnelType, report.school),
         scope: 'never',
       }), 'text/html'))
       const combined = documents[0]
@@ -476,7 +512,7 @@ export function ReportsView({ language, school, schools = [], initialMonth = '',
           </div>
           <span className="metric-icon icon-green"><ClipboardList size={17} /></span>
         </div>
-        <PersonnelTypePicker fr={fr} value={personnelType} onChange={chooseType} />
+        <PersonnelTypePicker fr={fr} school={school} value={personnelType} onChange={chooseType} />
         <div className="rp-quick-actions">
           <button type="button" className="secondary-button" disabled={!quickSchools.length} onClick={() => openQuickReports('irregular')}>
             <Archive size={15} />{fr ? 'Rapport rapide · toutes les écoles : Irrégularité' : 'Quick report · all schools: Irregularities'}
@@ -499,25 +535,19 @@ export function ReportsView({ language, school, schools = [], initialMonth = '',
                 <div><h2 id="rp-quick-title">{quickMode === 'never'
                   ? (fr ? 'Rapports PDF · jamais venu · toutes les écoles' : 'PDF reports · never attended · all schools')
                   : (fr ? 'Rapports PDF · irrégularités · toutes les écoles' : 'PDF reports · irregularities · all schools')}</h2><p>{quickMode === 'never'
-                  ? (fr ? 'Liste les personnes sans pointage pendant les mois et semaines sélectionnés, par école et catégorie.' : 'Lists people with no punch during the selected months and weeks, by school and category.')
-                  : (fr ? 'Rapports par école et catégorie. Seules les personnes avec irrégularités et pointage dans le mois sont incluses.' : 'Reports by school and category. Only staff with irregularities and a punch during the month are included.')}</p></div>
+                  ? (fr ? 'La pointeuse NCSS est relue au moment de générer : liste les personnes actuellement dans la pointeuse qui n’ont aucun pointage pendant les mois et semaines sélectionnés, par école et catégorie.' : 'The NCSS punch clock is read when generating: lists people currently in the punch clock with no punch during the selected months and weeks.')
+                  : (fr ? 'Rapports par école et catégorie, sur un ou plusieurs mois. Seules les personnes avec irrégularités qui ont pointé au moins une fois sur la période sont incluses (les « jamais venu » ont leur propre rapport).' : 'Reports by school and category over one or more months. Only staff with irregularities who punched at least once in the period are included.')}</p></div>
                 <button type="button" className="icon-button" aria-label={fr ? 'Fermer le rapport rapide' : 'Close quick report'} onClick={() => setQuickOpen(false)}><X size={18} /></button>
               </div>
-              {quickMode === 'never' ? (
-                <>
-                  <fieldset className="rp-month-picker" aria-label={fr ? 'Mois à analyser' : 'Months to analyze'}>
-                    <legend>{fr ? 'Mois à analyser · sélectionnez un ou plusieurs mois' : 'Months to analyze · select one or more months'}</legend>
-                    {quickPeriodsLoading
-                      ? <p role="status">{fr ? 'Chargement des mois disponibles…' : 'Loading available months…'}</p>
-                      : <div>{quickAvailableMonths.map((item) => (
-                        <label key={item}>
-                          <input type="checkbox" checked={quickMonths.includes(item)} disabled={quickLoading} onChange={() => toggleQuickMonth(item)} />
-                          <span>{monthLabel(item, fr)}</span>
-                        </label>
-                      ))}</div>}
-                    {!quickPeriodsLoading && !quickAvailableMonths.length && !quickError && <p className="tc-warning">{fr ? 'Aucun mois avec relevé disponible.' : 'No report months available.'}</p>}
-                  </fieldset>
-                  {weeksForMonths(quickMonths).length > 0 && (
+              <>
+                <fieldset className="rp-month-picker" aria-label={fr ? 'Mois à analyser' : 'Months to analyze'}>
+                  <legend>{fr ? 'Mois à analyser · sélectionnez un ou plusieurs mois' : 'Months to analyze · select one or more months'}</legend>
+                  {quickPeriodsLoading
+                    ? <LoadingProgress fr={fr} label={fr ? 'Recherche des mois disponibles…' : 'Loading available months…'} estimatedSeconds={4} />
+                    : <MonthChecklist fr={fr} months={quickAvailableMonths} selected={quickMonths} disabled={quickLoading} onToggle={toggleQuickMonth} />}
+                  {!quickPeriodsLoading && !quickAvailableMonths.length && !quickError && <p className="tc-warning">{fr ? 'Aucun mois avec relevé disponible.' : 'No report months available.'}</p>}
+                </fieldset>
+                {quickMode === 'never' && weeksForMonths(quickMonths).length > 0 && (
                     <fieldset className="rp-month-picker" aria-label={fr ? 'Semaines à analyser' : 'Weeks to analyze'}>
                       <legend>{fr ? 'Semaines à analyser · aucune sélection = toutes les semaines' : 'Weeks to analyze · none selected = all weeks'}</legend>
                       <div>{weeksForMonths(quickMonths).map((week) => (
@@ -526,24 +556,13 @@ export function ReportsView({ language, school, schools = [], initialMonth = '',
                           <span>{week.label}</span>
                         </label>
                       ))}</div>
-                    </fieldset>
-                  )}
-                </>
-              ) : (
-                <label className="filter-field">
-                  <span>{fr ? 'Mois à analyser' : 'Month to analyze'}</span>
-                  <input type="month" value={quickMonth} disabled={quickLoading} onChange={(event) => {
-                    setQuickMonth(event.target.value)
-                    setQuickReports([])
-                    setQuickGenerated(false)
-                    setQuickError('')
-                  }} />
-                </label>
-              )}
+                  </fieldset>
+                )}
+              </>
               <fieldset className="rp-columns">
                 <legend>{fr ? 'Catégories à inclure' : 'Categories to include'}</legend>
                 <div className="rp-columns-list">
-                  {PERSONNEL_TYPES.map((item) => (
+                  {PERSONNEL_TYPES.filter((item) => quickSchools.some((itemSchool) => personnelTypesForSchool(itemSchool.code).some((schoolType) => schoolType.value === item.value))).map((item) => (
                     <label key={item.value} className={`rp-column-option ${quickTypes.has(item.value) ? 'rp-column-on' : ''}`}>
                       <input type="checkbox" checked={quickTypes.has(item.value)} disabled={quickLoading} onChange={() => toggleQuickType(item.value)} />
                       <span>{personnelTypeLabel(item.value, fr)}</span>
@@ -551,10 +570,25 @@ export function ReportsView({ language, school, schools = [], initialMonth = '',
                   ))}
                 </div>
               </fieldset>
+              {quickLoading && (
+                <LoadingProgress fr={fr} label={quickStep || (fr ? 'Génération de l’aperçu…' : 'Generating preview…')}
+                  estimatedSeconds={30 * (quickMonths.length + 1) + 10}
+                  hint={fr ? 'La pointeuse NCSS est lue pour chaque mois choisi et le mois en cours (environ 30 s par mois), puis les rapports sont préparés pour les 4 écoles.' : 'The NCSS punch clock is read for each selected month and the current month (about 30 s per month).'} />
+              )}
+              {quickReadInfo && (
+                <p className="rp-quick-schools" role="status">
+                  {fr ? 'Pointeuse NCSS lue le ' : 'NCSS punch clock read on '}
+                  <b>{new Date(quickReadInfo.readAt).toLocaleString(fr ? 'fr-FR' : 'en-GB', { dateStyle: 'long', timeStyle: 'short' })}</b>
+                  {' · '}{quickReadInfo.months.filter((item) => item.ok).map((item) => monthLabel(item.month, fr)).join(', ')}
+                  {quickReadInfo.months.some((item) => !item.ok) && (
+                    <span className="block text-amber-800">{fr ? 'Non relu : ' : 'Not read: '}{quickReadInfo.months.filter((item) => !item.ok).map((item) => `${monthLabel(item.month, fr)} (${item.error})`).join(' · ')}</span>
+                  )}
+                </p>
+              )}
               <p className="rp-quick-schools">{fr ? `Écoles accessibles incluses : ${quickSchools.map((item) => item.code).join(', ') || 'aucune'}.` : `Accessible schools included: ${quickSchools.map((item) => item.code).join(', ') || 'none'}.`}</p>
               <div className="rp-quick-actions">
-                <button type="button" className="primary-button" disabled={quickLoading || quickPeriodsLoading || !(quickMode === 'never' ? quickMonths.length : quickMonth) || !quickTypes.size || !quickSchools.length} onClick={generateQuickReports}>
-                  <Eye size={15} />{quickLoading ? (fr ? 'Génération de l’aperçu…' : 'Generating preview…') : (fr ? 'Générer l’aperçu' : 'Generate preview')}
+                <button type="button" className="primary-button" disabled={quickLoading || quickPeriodsLoading || !quickMonths.length || !quickTypes.size || !quickSchools.length} onClick={generateQuickReports}>
+                  <Eye size={15} />{quickLoading ? (quickStep || (fr ? 'Génération de l’aperçu…' : 'Generating preview…')) : (fr ? 'Lire la pointeuse et générer l’aperçu' : 'Read the punch clock and generate preview')}
                 </button>
                 {quickMode === 'never' && quickReports.length > 0 && (
                   <button type="button" className="secondary-button" disabled={quickLoading} onClick={printNeverReports}>
@@ -586,7 +620,7 @@ export function ReportsView({ language, school, schools = [], initialMonth = '',
                     <div className="table-scroll rp-preview-table" tabIndex={0} role="region" aria-label={fr ? 'Aperçu du rapport rapide' : 'Quick report preview'}>
                       <ReportTable
                         groups={quickReports[quickPreviewIndex].groups}
-                        columns={availableColumns(hasEmploymentStatus(quickReports[quickPreviewIndex].personnelType))}
+                        columns={availableColumns(hasEmploymentStatus(quickReports[quickPreviewIndex].personnelType, quickReports[quickPreviewIndex].school))}
                         fr={fr}
                       />
                     </div>
@@ -600,16 +634,41 @@ export function ReportsView({ language, school, schools = [], initialMonth = '',
           )}
           <div className="tc-filters" role="radiogroup" aria-label={fr ? 'Filtre global' : 'Global filter'}>
             {SCOPES.map(([value, labelFr, labelEn]) => (
-              <button key={value} type="button" role="radio" aria-checked={scope === value} className={`tt-chip ${scope === value ? 'tt-chip-active' : ''}`} onClick={() => setScope(value)}>{fr ? labelFr : labelEn}</button>
+              <button key={value} type="button" role="radio" aria-checked={scope === value} title={SCOPE_HELP[value][fr ? 0 : 1]} className={`tt-chip ${scope === value ? 'tt-chip-active' : ''}`} onClick={() => setScope(value)}>{fr ? labelFr : labelEn}</button>
             ))}
           </div>
+          <p className="m-0 w-full text-[11px] text-muted" aria-live="polite"><b className="text-ink">{SCOPES.find(([value]) => value === scope)?.[fr ? 1 : 2]} :</b> {SCOPE_HELP[scope]?.[fr ? 0 : 1]}</p>
+          <span className="rp-cutoff">
+            {data?.roster?.syncedAt
+              ? <>{fr ? 'Pointeuse lue le' : 'Punch clock read on'} <b>{new Date(data.roster.syncedAt).toLocaleString(fr ? 'fr-FR' : 'en-GB', { dateStyle: 'short', timeStyle: 'short' })}</b>{data.roster.month ? ` · ${fr ? 'liste actuelle' : 'current list'} ${monthLabel(data.roster.month, fr)} : ${data.roster.count}` : ''}</>
+              : (fr ? 'Pointeuse jamais lue pour cette catégorie' : 'Punch clock never read for this category')}
+            {' '}<button type="button" className="link-button" disabled={punchClockReading || loading} onClick={readPunchClock}>{punchClockReading ? (fr ? 'Lecture de la pointeuse… (≈ 30 s par mois)' : 'Reading… (≈ 30 s per month)') : (fr ? 'Relire la pointeuse' : 'Read the punch clock')}</button>
+          </span>
+          {punchClockReading && <LoadingProgress fr={fr} className="w-full" label={fr ? 'Lecture de la pointeuse NCSS…' : 'Reading the NCSS punch clock…'} estimatedSeconds={30 * (activeMonths.length + 1)} hint={fr ? `Mois relus : ${[...activeMonths].map((item) => monthLabel(item, fr)).join(', ')} et le mois en cours, toutes écoles et catégories.` : 'Selected months and the current month, all schools and categories.'} />}
+          {punchClockMessage.text && <span className={punchClockMessage.error ? 'text-xs text-amber-800' : 'text-xs text-emerald-800'} role="status">{punchClockMessage.text}</span>}
           {hasReport && <span className="rp-cutoff">{fr ? 'Périodes évaluées' : 'Evaluated periods'} <b>{imports.map((item) => `${item.month}: ${item.evaluatedUntil ? item.evaluatedUntil.split('-').reverse().join('/') : '—'}`).join(' · ')}</b></span>}
         </div>
       </section>
 
       {result.error && result.key === requestKey && <p className="app-error" role="alert">{result.error}</p>}
+      {loading && !result.error && <LoadingProgress fr={fr} label={fr ? `Chargement du rapport · ${school} · ${typeLabel}…` : `Loading report · ${school}…`} estimatedSeconds={activeMonths.length > 1 ? 6 : 3} />}
       {data && !hasReport && !loading && (
-        <p className="tc-warning"><AlertTriangle size={14} />{fr ? `Aucun relevé ${typeLabel} importé pour ${school}.` : `No ${typeLabel} report for ${school}.`}</p>
+        <div className="tc-warning" role="status">
+          <AlertTriangle size={14} />
+          <span>
+            {(data.months ?? []).length
+              ? (fr
+                ? `Pas encore de relevé ${typeLabel} pour ${activeMonths.map((item) => monthLabel(item, fr)).join(' + ') || 'ce mois'} à ${school} : la pointeuse n’a pas encore été synchronisée pour cette période (Vue d’ensemble → Synchroniser). `
+                : `No ${typeLabel} report yet for ${activeMonths.map((item) => monthLabel(item, fr)).join(' + ') || 'this month'} at ${school}: sync the punch clock from the Overview. `)
+              : (fr ? `Aucun relevé ${typeLabel} n’a encore été synchronisé pour ${school}.` : `No ${typeLabel} report has been synced for ${school} yet.`)}
+            {(data.months ?? []).length > 0 && <>
+              {fr ? 'Relevés disponibles : ' : 'Available reports: '}
+              {data.months.map((item, index) => (
+                <span key={item}>{index ? ', ' : ''}<button type="button" className="link-button" onClick={() => { setMonth(item); setSelectedMonths(null); setSelectedWeeks(new Set()) }}>{monthLabel(item, fr)}</button></span>
+              ))}
+            </>}
+          </span>
+        </div>
       )}
       {hasReport && data?.mode === 'daily' && (
         <p className="timetable-hint">{fr
@@ -659,7 +718,7 @@ export function ReportsView({ language, school, schools = [], initialMonth = '',
               type="button"
               className={`secondary-button ${titleIsValidated ? 'rp-title-validated' : ''}`}
               disabled={!normalizedTitle || !visible.length}
-              onClick={() => setValidatedTitle({ title: normalizedTitle, context: titleContext })}
+              onClick={() => setValidatedTitle({ title: normalizedTitle })}
             ><Check size={15} />{titleIsValidated ? (fr ? 'Titre validé' : 'Title validated') : (fr ? 'Valider le titre' : 'Validate title')}</button>
             <p className={`rp-title-status ${titleIsValidated ? 'rp-title-status-ok' : ''}`} role="status">
               {titleIsValidated
@@ -692,17 +751,8 @@ export function ReportsView({ language, school, schools = [], initialMonth = '',
           </div>
           <fieldset className="rp-month-picker" aria-label={fr ? 'Période du rapport' : 'Report period'}>
             <legend>{fr ? 'Période du rapport · choisir les mois' : 'Report period · choose months'}</legend>
-            <div>{monthOptions(month || data?.month, data?.months).map((item) => (
-              <label key={item}>
-                <input
-                  type="checkbox"
-                  checked={activeMonths.includes(item)}
-                  disabled={activeMonths.length === 1 && activeMonths.includes(item)}
-                  onChange={() => toggleMonth(item)}
-                />
-                <span>{item}</span>
-              </label>
-            ))}</div>
+            <MonthChecklist fr={fr} months={monthOptions(month || data?.month, data?.months)} selected={activeMonths} onToggle={toggleMonth}
+              isLocked={(item) => activeMonths.length === 1 && activeMonths.includes(item)} />
           </fieldset>
           {weekOptions.length > 0 && (
             <fieldset className="rp-month-picker" aria-label={fr ? 'Semaines à analyser' : 'Weeks to analyze'}>
@@ -732,22 +782,15 @@ export function ReportsView({ language, school, schools = [], initialMonth = '',
             <legend><Columns3 size={14} aria-hidden="true" />{fr ? 'Colonnes à afficher dans le PDF' : 'Columns shown in the PDF'}</legend>
             <div className="rp-columns-list">
               {columnChoices.map((column) => (
-                <label key={column.key} className={`rp-column-option ${draftKeys.includes(column.key) ? 'rp-column-on' : ''}`}>
-                  <input type="checkbox" checked={draftKeys.includes(column.key)} onChange={() => toggleColumn(column.key)} />
+                <label key={column.key} className={`rp-column-option ${appliedKeys.includes(column.key) ? 'rp-column-on' : ''}`}>
+                  <input type="checkbox" checked={appliedKeys.includes(column.key)} disabled={appliedKeys.includes(column.key) && shownColumns.length === 1} onChange={() => toggleColumn(column.key)} />
                   <span>{columnLabel(column, fr)}</span>
                 </label>
               ))}
             </div>
-            <div className="rp-columns-actions">
-              <button type="button" className="primary-button" disabled={!columnsPending || !draftKeys.length} onClick={refreshPreview}><RefreshCw size={15} />{fr ? 'Actualiser la visualisation' : 'Refresh preview'}</button>
-              <p className={`rp-columns-status ${columnsPending ? 'rp-columns-pending' : ''}`} role="status">
-                {!draftKeys.length
-                  ? (fr ? 'Cochez au moins une colonne.' : 'Tick at least one column.')
-                  : columnsPending
-                    ? (fr ? 'Choix modifiés : cliquez sur « Actualiser la visualisation » pour voir le résultat avant de télécharger.' : 'Choices changed: refresh the preview before downloading.')
-                    : (fr ? `Aperçu à jour · ${shownColumns.length} colonne(s).` : `Preview up to date · ${shownColumns.length} column(s).`)}
-              </p>
-            </div>
+            <p className="rp-columns-status" role="status">
+              {fr ? `${shownColumns.length} colonne(s) · l’aperçu et le PDF suivent vos choix.` : `${shownColumns.length} column(s) · preview and PDF follow your choices.`}
+            </p>
           </fieldset>
           <h3 className="rp-preview-title">{normalizedTitle}</h3>
           <div className="table-scroll rp-preview-table" tabIndex={0} role="region" aria-label={fr ? 'Aperçu du document' : 'Document preview'}>
@@ -756,6 +799,7 @@ export function ReportsView({ language, school, schools = [], initialMonth = '',
           <div className="rp-preview-actions">
             <button type="button" className="secondary-button" onClick={() => setPreviewOpen(false)}>{fr ? 'Fermer' : 'Close'}</button>
             <button type="button" className="primary-button" disabled={!canExport} onClick={printPdf}><FileText size={15} />{fr ? 'Télécharger le PDF' : 'Download PDF'}</button>
+            {!titleIsValidated && <p className="rp-columns-status rp-columns-pending" role="status">{fr ? 'Validez d’abord le titre du rapport (champ « Titre du document »).' : 'Validate the report title first.'}</p>}
           </div>
         </Modal>
       )}

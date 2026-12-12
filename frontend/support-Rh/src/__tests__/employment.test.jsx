@@ -56,8 +56,9 @@ async function openPanel(props = {}) {
 
 describe('libellés du statut', () => {
   it('libellés et aides en français et en anglais', () => {
-    // Vacataire par défaut : une valeur absente se lit « Vacataire ».
-    expect(['permanent', 'vacataire', ''].map((value) => employmentLabel(value))).toEqual(['Permanent', 'Vacataire', 'Vacataire'])
+    // 2026-12-01 : une personne SANS statut (administration hors NCIL/NCIL2,
+    // NCBS/NC2BS) n'est jamais étiquetée « Vacataire ».
+    expect(['permanent', 'vacataire', ''].map((value) => employmentLabel(value))).toEqual(['Permanent', 'Vacataire', ''])
     expect(employmentLabel('vacataire', false)).toBe('Part-time')
     expect(employmentHint('vacataire')).toContain('chacun de ses cours')
     expect(employmentHint('')).toContain('chacun de ses cours')

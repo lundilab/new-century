@@ -186,8 +186,8 @@ describe('Module Emploi du temps', () => {
     fireEvent.change(screen.getByLabelText('Enseignant (facultatif)'), { target: { value: 'JANE ROE' } })
     fireEvent.click(screen.getByRole('button', { name: 'Enregistrer' }))
 
-    expect(await screen.findByText('2 case(s) ciblée(s) mise(s) à jour — cliquez sur « Enregistrer » pour écrire dans le fichier Excel.')).toBeTruthy()
-    const dirtyBar = screen.getByText('Modifications non enregistrées dans le fichier Excel.').closest('.tt-dirty-bar')
+    // Modification locale : la barre « non enregistrées » remplace le message d'état.
+    const dirtyBar = (await screen.findByText('Modifications non enregistrées dans le fichier Excel.')).closest('.tt-dirty-bar')
     fireEvent.click(within(dirtyBar).getByRole('button', { name: /Enregistrer/ }))
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url.split('?')[0].endsWith('/upload/'))).toBe(true))
 

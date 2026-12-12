@@ -53,3 +53,12 @@ export function currentMonth(now = new Date()) {
   const pick = (type) => parts.find((part) => part.type === type)?.value
   return `${pick('year')}-${pick('month')}`
 }
+
+// Écoles avec emploi du temps (décision du 2026-12-01) : seuls leurs
+// enseignants sont permanents ou vacataires et payés à l'heure (vacataires).
+// NCBS et NCIIBS (NC2BS) : pas d'EDT, pas de statut, salaire fixe par grade.
+export const TIMETABLE_SCHOOLS = new Set(['NCIL', 'NCILII'])
+
+export function schoolHasTimetable(code) {
+  return TIMETABLE_SCHOOLS.has(canonicalSchoolCode(code))
+}

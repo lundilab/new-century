@@ -82,6 +82,22 @@ class FollowUpTests(ApiTestCase):
         self.assertEqual(overview['pendingIrregularCounts']['absent'], 0)
         self.assertEqual(overview['irregularStaff'], ['T-02'])  # toujours en retard le 05/10
 
+    def test_justification_reaches_every_module(self):
+        """Absence JUSTIFIÉE (pas seulement « présent ») : Rapports, Suivi, Vue d'ensemble l'écartent."""
+        report = WeeklyImport.objects.get(status='active', month='2026-10')
+        response = self.api('post', '/api/rh/irregularities/', {
+            'importId': report.pk, 'staffCode': 'T-02', 'date': '2026-10-06', 'status': 'JUSTIFIED', 'reason': 'Certificat',
+        })
+        self.assertEqual(response.status_code, 200, response.content)
+        rows = self.client.get('/api/rh/reports/observations/?school=NCIL&month=2026-10&personnelType=collaborator').json()['rows']
+        self.assertNotIn(('T-02', '2026-10-06'), {(row['staffCode'], row['date']) for row in rows})
+        imports = self.client.get('/api/rh/weekly-imports/?includePending=1').json()['imports']
+        overview = next(item for item in imports if item['id'] == report.pk)
+        self.assertEqual(overview['pendingIrregularCounts']['absent'], 0)
+        person = self.client.get('/api/rh/followup/person/?school=NCIL&personnelType=collaborator&month=2026-10&staffCode=T-02').json()
+        day = next(item for item in person['days'] if item['date'] == '2026-10-06')
+        self.assertEqual((day['observations'], day['decision']['status']), ([], 'JUSTIFIED'))
+
     def test_person_global_view(self):
         """Vue globale : identité, emploi du temps, pointages du mois, irrégularités et décision."""
         report = WeeklyImport.objects.get(status='active', month='2026-10')
@@ -101,7 +117,8 @@ class FollowUpTests(ApiTestCase):
         self.assertEqual(days['2026-10-05']['scans'], ['07:50', '15:00'])
         self.assertEqual(days['2026-10-05']['employment'], 'vacataire')
         self.assertEqual([item['type'] for item in days['2026-10-05']['observations']], ['LATE'])
-        self.assertEqual([item['type'] for item in days['2026-10-06']['observations']], ['ABSENT'])
+        # Absence justifiée : plus une irrégularité, la décision reste affichée.
+        self.assertEqual(days['2026-10-06']['observations'], [])
         decision = days['2026-10-06']['decision']
         self.assertEqual((decision['status'], decision['reason'], decision['decidedBy']['role']), ('JUSTIFIED', 'Certificat médical', 'DRH'))
         self.assertEqual(days['2026-10-07']['observations'], [])  # mercredi sans cours

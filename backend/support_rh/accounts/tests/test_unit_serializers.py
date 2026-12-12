@@ -76,7 +76,7 @@ class SerializeStaffTests(ApiTestCase):
         data = views.serialize_staff(person)
         self.assertEqual(
             set(data),
-            {'id', 'code', 'name', 'department', 'departmentName', 'className', 'subject', 'employment'},
+            {'id', 'code', 'name', 'department', 'departmentName', 'className', 'subject', 'employment', 'personnelType'},
         )
         self.assertEqual(data['code'], 'MI-09')
         self.assertEqual((data['department'], data['departmentName']), ('NCIL', 'NCIL'))
@@ -202,7 +202,8 @@ class SerializeBonusTests(ApiTestCase):
 
     def test_amount_is_a_string_and_fields_are_camel_case(self):
         data = views.serialize_bonus(self._bonus())
-        self.assertEqual(set(data), {'id', 'staffCode', 'staffName', 'department', 'bonusType', 'title', 'amount', 'awardedOn', 'note', 'awardedBy'})
+        self.assertEqual(set(data), {'id', 'staffCode', 'staffName', 'department', 'bonusType', 'title', 'amount', 'awardedOn', 'note', 'awardedBy',
+                                     'category', 'employment', 'className', 'subject'})
         self.assertEqual(data['amount'], '25000.50')
         self.assertIsInstance(data['amount'], str)
         self.assertEqual(data['awardedOn'], '2026-10-08')

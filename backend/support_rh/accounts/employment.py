@@ -26,6 +26,46 @@ WEEKDAYS = ('lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi')
 # (« vacant » = vacataire, voir attendance_analysis.FREE_VACANT_TYPES).
 # Administration et chauffeurs : attendus chaque jour ouvre, sans statut.
 EMPLOYMENT_PERSONNEL_TYPES = ('collaborator', 'cleaning')
+
+
+def has_employment_status(personnel_type, school_code=''):
+    """La catégorie de cette école a-t-elle un statut permanent / vacataire ?
+
+    Décision du 2026-12-01 : seuls les enseignants qui ont un emploi du temps
+    (collaborateurs de NCIL et NCILII) sont permanents ou vacataires ; ceux de
+    NCBS et NCIIBS (NC2BS) n'ont aucun statut, toutes catégories confondues
+    (paie : temps de présence pointé × taux horaire). Ailleurs, le service
+    d'entretien garde permanent / vacant (décision du 2026-11-17).
+    """
+    from .attendance_analysis import NO_TIMETABLE_SCHOOLS
+    from .schools import canonical_school_code
+
+    # NCBS / NCIIBS : ni permanent ni vacataire, quelle que soit la catégorie
+    # (décision du 2026-12-01 : paie au temps de présence pointé).
+    if school_code and canonical_school_code(school_code) in NO_TIMETABLE_SCHOOLS:
+        return False
+    return personnel_type in ('collaborator', 'cleaning')
+
+
+def display_employment(staff):
+    """Statut affiché d'une personne (écran, PDF), même règle partout (2026-12-01).
+
+    - catégorie à statut (enseignants de NCIL / NCILII, entretien hors NCBS /
+      NCIIBS) : son statut enregistré (permanent / vacataire) ;
+    - administration et chauffeurs de NCIL / NCILII : « permanent » ;
+    - NCBS / NCIIBS : '' (ni permanent ni vacataire).
+    """
+    school_code = staff.school.code if staff.school_id else ''
+    if has_employment_status(staff.personnel_type, school_code):
+        return staff.employment_type
+    from .attendance_analysis import NO_TIMETABLE_SCHOOLS
+    from .schools import canonical_school_code
+
+    if staff.personnel_type in ('administration', 'driver') and canonical_school_code(school_code) not in NO_TIMETABLE_SCHOOLS:
+        return PERMANENT
+    return ''
+
+
 # Date d'effet par defaut d'un statut importe : il vaut « depuis toujours ».
 IMPORT_EFFECTIVE_FROM = date(2000, 1, 1)
 
@@ -65,6 +105,8 @@ def load_employment(staff_queryset):
 
 
 def load_school_employment(school, personnel_type=None):
+    if personnel_type and not has_employment_status(personnel_type, school.code):
+        return {}
     staff = Staff.objects.filter(school=school)
     if personnel_type:
         staff = staff.filter(personnel_type=personnel_type)
@@ -73,7 +115,7 @@ def load_school_employment(school, personnel_type=None):
 
 def load_report_employment(report):
     """Statuts d'emploi applicables au relevé (aucun pour l'Administration et les chauffeurs)."""
-    if report.personnel_type not in EMPLOYMENT_PERSONNEL_TYPES:
+    if not has_employment_status(report.personnel_type, report.school.code):
         return {}
     return load_school_employment(report.school, report.personnel_type)
 
@@ -196,7 +238,7 @@ def import_grades(school, rows, user=None, personnel_type='collaborator'):
     """
     entries = parse_grade_rows(rows)
     staff_list = list(Staff.objects.filter(
-        school=school, is_active=True, personnel_type=personnel_type,
+        school=school, is_active=True, is_hidden=False, personnel_type=personnel_type,
     ))
     # Collaborateurs dont la DRH a deja saisi le statut : lus en une requete.
     manual = set(StaffEmploymentChange.objects.filter(staff__in=staff_list, source='manual').values_list('staff_id', flat=True))

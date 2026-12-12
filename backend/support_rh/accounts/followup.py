@@ -23,7 +23,7 @@ import logging
 from . import attendance_analysis as aa
 from . import teacher_stats as ts
 from .attendance_weeks import week_ranges
-from .employment import EMPLOYMENT_PERSONNEL_TYPES, load_report_employment
+from .employment import has_employment_status, load_report_employment
 from .models import AttendanceCorrection, WeeklyImport
 
 logger = logging.getLogger(__name__)
@@ -92,8 +92,9 @@ def _report_staff_days(report, late_minutes, daily_start):
     for item in AttendanceCorrection.objects.filter(weekly_import=report).select_related('staff_member'):
         corrections.setdefault(item.staff_member.staff_code, {})[item.date.isoformat()] = (item.status, item.reason)
     employment = load_report_employment(report)
-    cutoff = aa.evaluation_cutoff(report.rows)
-    for teacher in ts.build_teachers(index, report.rows):
+    rows = aa.visible_report_rows(report.rows, report.school)
+    cutoff = aa.evaluation_cutoff(rows)
+    for teacher in ts.build_teachers(index, rows):
         row = teacher['row']
         if row is None:
             continue
@@ -126,7 +127,7 @@ def build_followup(school, personnel_type, period, months, late_minutes, daily_s
     reports = list(WeeklyImport.objects.filter(
         school=school, status='active', personnel_type=personnel_type, month__in=months,
     ).select_related('school').order_by('month'))
-    with_status = personnel_type in EMPLOYMENT_PERSONNEL_TYPES
+    with_status = has_employment_status(personnel_type, school.code)
     buckets = _buckets(period, reports, months)
     bucket_totals = {bucket['key']: _empty() for bucket in buckets}
     staff = {}

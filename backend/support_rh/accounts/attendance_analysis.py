@@ -18,9 +18,22 @@ from datetime import datetime
 from difflib import SequenceMatcher
 from zoneinfo import ZoneInfo
 
+from django.db.models import Q
+
 logger = logging.getLogger(__name__)
 
 SCHOOL_TZ = ZoneInfo("Africa/Dakar")
+
+# Décisions qui RÉGULARISENT une irrégularité (2026-12-01) : justifiée, excusée,
+# ou « erreur : présent à l'heure ». Une irrégularité régularisée n'apparaît plus
+# dans les rapports, compteurs et listes d'irréguliers d'aucun module ; elle reste
+# visible dans le module Irrégularités (journal des décisions).
+REGULARIZED_STATUSES = frozenset({"JUSTIFIED", "EXCUSED", "PRESENT"})
+
+
+def is_regularized(status):
+    return status in REGULARIZED_STATUSES
+
 
 DAY_FILE_BY_WEEKDAY = {
     0: "lundi", 1: "mardi", 2: "mercredi",
@@ -34,6 +47,24 @@ def norm_name(value):
     text = "".join(char for char in text if not unicodedata.combining(char))
     text = re.sub(r"[^a-z0-9]+", " ", text.lower())
     return re.sub(r"\s+", " ", text).strip()
+
+
+def inactive_staff_codes(school):
+    from .models import Staff
+    from .schools import canonical_school_code
+
+    school_code = canonical_school_code(school.code if hasattr(school, 'code') else school or '')
+    if not school_code:
+        return set()
+    return set(Staff.objects.filter(school__code=school_code).filter(
+        Q(is_active=False) | Q(is_hidden=True),
+    ).values_list('staff_code', flat=True))
+
+
+def visible_report_rows(rows, school):
+    """Masque les lignes des personnes désactivées sans modifier les relevés historiques."""
+    inactive_codes = inactive_staff_codes(school)
+    return [row for row in rows or [] if row.get('code') not in inactive_codes]
 
 
 def teacher_names(cell_text):
@@ -248,7 +279,9 @@ def administration_timetable_names(school, index):
     from .models import Staff
 
     def names(personnel_type):
-        return list(Staff.objects.filter(school__code=school, personnel_type=personnel_type, is_active=True)
+        return list(Staff.objects.filter(
+            school__code=school, personnel_type=personnel_type, is_active=True, is_hidden=False,
+        )
                     .values_list("name", flat=True))
 
     administration = names("administration")
@@ -383,6 +416,34 @@ def _evaluate_off_contract_day(scans, lessons, result):
     return result
 
 
+class LessonGrace(int):
+    """Délai de grâce (minutes) qui porte aussi les règles d'arrivée des
+    enseignants avec emploi du temps (décision du 2026-12-01) :
+
+    - lead : VACATAIRES, arrivée attendue N minutes avant leur 1er cours ;
+    - permanent_start : PERMANENTS, heure d'arrivée fixe (minutes depuis
+      minuit, ex. 430 = 07:10) au lieu du début du 1er cours ; None = cours.
+
+    Reste un int partout ailleurs (présence journalière, JSON, comparaisons).
+    """
+
+    def __new__(cls, value=0, lead=0, permanent_start=None):
+        grace = super().__new__(cls, int(value or 0))
+        grace.lead = int(lead or 0)
+        grace.permanent_start = permanent_start
+        return grace
+
+
+def lesson_lead(grace_minutes):
+    """Avance avant le cours : vacataires seulement."""
+    return getattr(grace_minutes, 'lead', 0) or 0
+
+
+def permanent_start(grace_minutes):
+    """Heure fixe d'arrivée des permanents (minutes), ou None."""
+    return getattr(grace_minutes, 'permanent_start', None)
+
+
 def _evaluate_vacataire_day(scans, lessons, grace_minutes, result):
     """Vacataire : présence et retard évalués sur la journée de cours."""
     valid_lessons = [(lesson, _lesson_range(lesson)) for lesson in lessons]
@@ -403,8 +464,11 @@ def _evaluate_vacataire_day(scans, lessons, grace_minutes, result):
 
     first = _minutes(scans[0])
     first_lesson = min(valid_lessons, key=lambda item: item[1][0])
-    late_minutes = max(0, first - first_lesson[1][0]) if first is not None else 0
-    is_late = first is not None and first > first_lesson[1][0] + grace_minutes
+    # Arrivée attendue : début du 1er cours, moins l'avance réglée (0 par défaut).
+    expected = first_lesson[1][0] - lesson_lead(grace_minutes)
+    late_minutes = max(0, first - expected) if first is not None else 0
+    is_late = first is not None and first > expected + grace_minutes
+    result["expectedArrival"] = _clock(expected) if lesson_lead(grace_minutes) else None
     result["status"] = "LATE" if is_late else "PRESENT"
     result["lateMinutes"] = late_minutes if is_late else 0
     result["firstLesson"] = first_lesson[0]["time"]
@@ -421,7 +485,7 @@ def _evaluate_vacataire_day(scans, lessons, grace_minutes, result):
 # Personnel sans emploi du temps (regles du 2026-11-02 et du 2026-11-17) : la
 # pointeuse fait foi. Pas d'EDT pour l'Administration, les chauffeurs et le
 # service d'entretien, ni pour les collaborateurs de NCBS et NCIIBS (NC2BS).
-DAILY_PRESENCE_TYPES = frozenset({"administration", "driver", "cleaning"})
+DAILY_PRESENCE_TYPES = frozenset({"aide", "administration", "driver", "cleaning"})
 NO_TIMETABLE_SCHOOLS = frozenset({"NCBS", "NCIIBS"})
 DAILY_PRESENCE_WEEKDAYS = frozenset(range(5))  # lundi -> vendredi
 # Categories ou un « vacataire » (appele « vacant ») n'a pas de jours imposes :
@@ -455,7 +519,7 @@ def daily_start_for(personnel_type, policy, school=None):
     (retard = arrivee apres cette heure + delai de grace), et pour chaque
     personne (evaluate_staff_day) :
     - permanent : attendu ses jours coches par la DRH ;
-    - vacataire (collaborateurs), Administration, chauffeurs : lundi -> vendredi ;
+    - vacataire (collaborateurs), aides, Administration, chauffeurs : lundi -> vendredi ;
     - vacant du service d'entretien : jamais absent, controle s'il pointe.
     """
     from .schools import canonical_school_code
@@ -465,7 +529,11 @@ def daily_start_for(personnel_type, policy, school=None):
     )
     if not no_timetable:
         return None
-    return DailyRule(policy.standard_start.strftime("%H:%M"), vacant_free=personnel_type in FREE_VACANT_TYPES)
+    vacant_free = (
+        personnel_type in FREE_VACANT_TYPES
+        and canonical_school_code(school or "") not in NO_TIMETABLE_SCHOOLS
+    )
+    return DailyRule(policy.standard_start.strftime("%H:%M"), vacant_free=vacant_free)
 
 
 def evaluate_daily_presence(scans, weekday, start, grace_minutes=10, expected=None, employment="", contract_day=None):
@@ -583,6 +651,10 @@ def evaluate_day(scans, lessons, grace_minutes=10, employment="", contract_day=N
         result["status"] = "ABSENT"
         return result
     first_start = slot_bounds(evaluated[0]["time"])[0] if evaluated else None
+    # Permanent sur un jour contractuel : heure fixe d'arrivée si elle est réglée.
+    if first_start is not None and employment == PERMANENT and permanent_start(grace_minutes) is not None:
+        first_start = permanent_start(grace_minutes)
+        result["expectedArrival"] = _clock(first_start)
     if first_start is not None and first > first_start + grace_minutes:
         result["status"] = "LATE"
         result["lateMinutes"] = first - first_start
@@ -681,7 +753,9 @@ def _lesson_irregularities(base, day_key, evaluation):
     if evaluation["status"] == "LATE":
         missed = f", {evaluation['missedLessons']} cours manqué(s)" if evaluation["missedLessons"] else ""
         items.append({**base, "status": "LATE", "minutes": evaluation["lateMinutes"],
-                      "reason": f"Retard de {_duration(evaluation['lateMinutes'])} (arrivée {evaluation['firstScan']}, 1er cours {evaluation['firstLesson']}){missed}."})
+                      "reason": f"Retard de {_duration(evaluation['lateMinutes'])} (arrivée {evaluation['firstScan']}, "
+                                f"{'attendue ' + evaluation['expectedArrival'] + ', ' if evaluation.get('expectedArrival') else ''}"
+                                f"1er cours {evaluation['firstLesson']}){missed}."})
     if evaluation["earlyLeaveMinutes"]:
         items.append({**base, "status": "EARLY_LEAVE", "minutes": evaluation["earlyLeaveMinutes"],
                       "reason": f"Départ {_duration(evaluation['earlyLeaveMinutes'])} avant la fin du dernier cours (sortie {evaluation['lastScan']})."})
@@ -807,7 +881,7 @@ def analyze_rows(rows, grace_minutes=10, cutoff=None, school=None, employment=No
         logger.exception('Emploi du temps illisible (%s, %s)', school, personnel_type)
         index = {}
         matched = False
-    grace = int(grace_minutes or 0)
+    grace = grace_minutes if isinstance(grace_minutes, LessonGrace) else int(grace_minutes or 0)
     irregularities = []
     overtime = []
     per_day = {}

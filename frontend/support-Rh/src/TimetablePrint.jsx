@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Eye, Printer, X } from 'lucide-react'
 import { buildTimetablePrintHtml, collectClasses, printHtml } from './utils/timetablePrint'
 import { apiGet } from './api/client'
@@ -24,14 +24,13 @@ export function TimetablePrintDialog({ fr, school = '', activeDay, days, current
   const [scope, setScope] = useState('day')
   const [classFilter, setClassFilter] = useState('')
   const [weekGrids, setWeekGrids] = useState(null)
-  const [resolvedPrincipalName, setResolvedPrincipalName] = useState(principalName)
+  // Nom du proviseur lu dans une grille ; sinon celui transmis par le module.
+  const [gridPrincipalName, setResolvedPrincipalName] = useState(null)
+  const resolvedPrincipalName = gridPrincipalName ?? principalName
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [previewHtml, setPreviewHtml] = useState('')
 
-  useEffect(() => {
-    setResolvedPrincipalName(principalName)
-  }, [principalName])
 
   // Grilles de la semaine, chargees une fois : le jour affiche reprend la
   // grille a l'ecran (modifications non enregistrees comprises).

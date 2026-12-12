@@ -96,14 +96,9 @@ describe('Module Collaborateurs', () => {
     render(<TeachersView language="fr" />)
     expect(await screen.findByText('NGANTCHA ALAIN')).toBeTruthy()
     expect(fetchMock.mock.calls.map(([url]) => url)).toContain('/api/rh/teachers/?school=NCIL&personnelType=collaborator')
-    const kpi = document.querySelector('.tc-kpi')
-    expect(kpi.querySelector('strong').textContent).toBe('3') // personnes listées
-    // Chiffres qui s'additionnent : 2 sur la pointeuse (1 a pointé, 1 jamais) ;
-    // 2 dans l'EDT et la pointeuse, 0 hors EDT, 1 dans l'EDT sans badge (MASANGO).
-    expect([...kpi.querySelectorAll('small')].map((line) => line.textContent)).toEqual([
-      '2 sur la pointeuse : 1 ont pointé, 1 jamais',
-      '2 dans l’EDT et la pointeuse · 0 pointent hors EDT · 1 dans l’EDT sans badge',
-    ])
+    // La tuile de chiffres a été retirée du module (avant le 26/11) : les 3
+    // personnes listées se lisent dans le filtre « Tous ».
+    expect(screen.getByRole('button', { name: 'Tous · 3' })).toBeTruthy()
     expect(screen.getByText(/évalué jusqu’au/).textContent).toContain('10/10/2026')
     expect(screen.getByText('Emploi du temps uniquement')).toBeTruthy()
   })

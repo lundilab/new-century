@@ -16,7 +16,7 @@ anticipe, cours manque. Les regles sont celles du moteur unique
 from datetime import date
 
 from . import attendance_analysis as aa
-from .employment import EMPLOYMENT_PERSONNEL_TYPES
+from .employment import EMPLOYMENT_PERSONNEL_TYPES, has_employment_status
 
 TYPE_ORDER = ('ABSENT', 'MISSED_LESSON', 'LATE', 'EARLY_LEAVE', 'SINGLE_PUNCH', 'NO_END')
 TYPE_LABELS = {
@@ -67,7 +67,7 @@ def _punch_anomaly(scans):
     return None
 
 
-def observations_for_day(row, day, *, lessons, grace, employment, daily_start, personnel_type):
+def observations_for_day(row, day, *, lessons, grace, employment, daily_start, personnel_type, school=''):
     """Observations d'un jour d'une personne : liste de (type, texte, heure).
 
     Source unique : les irregularites du moteur (les memes que le module
@@ -87,7 +87,7 @@ def observations_for_day(row, day, *, lessons, grace, employment, daily_start, p
     day_key = aa.DAY_FILE_BY_WEEKDAY.get(weekday)
     scans = list(day.get('scans') or [])
     evaluation = aa.evaluate_staff_day(scans, lessons, grace, employment, code, date_value, day_key, daily_start)
-    with_status = personnel_type in EMPLOYMENT_PERSONNEL_TYPES
+    with_status = has_employment_status(personnel_type, school)
     status = aa.employment_on(employment, code, date_value) if with_status else ''
     items = aa.irregularities_for_day(code, row.get('name', ''), date_value, weekday, day_key, evaluation)
     kinds = {item['status'] for item in items}
@@ -120,7 +120,7 @@ def observations_for_day(row, day, *, lessons, grace, employment, daily_start, p
 
 def build_observations(report, *, index, grace, employment, daily_start, corrections, employment_filter=''):
     """Lignes du tableau du module Rapports pour un releve actif."""
-    rows = report.rows
+    rows = aa.visible_report_rows(report.rows, report.school)
     cutoff = aa.evaluation_cutoff(rows) or ''
     matches = aa.match_timetable_names([row.get('name', '') for row in rows], index)
     work_days_of = {}
@@ -135,14 +135,14 @@ def build_observations(report, *, index, grace, employment, daily_start, correct
             lessons = aa.lessons_for_day(index, names, aa.DAY_FILE_BY_WEEKDAY.get(weekday))
             evaluation, status, scans, found = observations_for_day(
                 row, day, lessons=lessons, grace=grace, employment=employment,
-                daily_start=daily_start, personnel_type=report.personnel_type,
+                daily_start=daily_start, personnel_type=report.personnel_type, school=report.school.code,
             )
             if not found or (employment_filter and status != employment_filter):
                 continue
             code = row.get('code', '')
             correction = corrections.get((code, date_value))
-            # Decision « erreur : present a l'heure » : il n'y a plus d'irregularite.
-            if correction and correction[0] == 'PRESENT':
+            # Irrégularité régularisée (justifiée, excusée, « présent ») : plus dans le rapport.
+            if correction and aa.is_regularized(correction[0]):
                 continue
             if code not in work_days_of:
                 work_days_of[code] = list(aa.work_days_on(employment, code, '9999-12-31'))

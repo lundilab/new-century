@@ -55,10 +55,10 @@ class Command(BaseCommand):
             raise CommandError('Aucun relevé actif pour ce périmètre.')
         self.examples = exemples
         self.problems = 0
-        policy = PunctualityPolicy.current()
+        policy_for = PunctualityPolicy.resolver()
         self._title('1. Rapports vs Irrégularités (même moteur, mêmes jours)')
         for report in reports:
-            self._compare_modules(report, policy)
+            self._compare_modules(report, policy_for(report.school.code, report.personnel_type))
         if ncss:
             self._title(f'2. Base vs pointeuse NCSS ({month}, lecture seule)')
             self._compare_ncss(reports, month)
@@ -89,15 +89,16 @@ class Command(BaseCommand):
         label = f'{report.school.code} · {report.personnel_type} · {report.month} (v{report.version})'
         daily_start = aa.daily_start_for(report.personnel_type, policy, report.school.code)
         employment = load_report_employment(report)
+        report_rows = aa.visible_report_rows(report.rows, report.school)
         analysis = aa.analyze_rows(
-            report.rows, grace_minutes=policy.late_grace_minutes, cutoff=aa.evaluation_cutoff(report.rows) or '',
+            report_rows, grace_minutes=policy.grace, cutoff=aa.evaluation_cutoff(report_rows) or '',
             school=report.school.code, employment=employment, personnel_type=report.personnel_type, daily_start=daily_start,
         )
         irregular = defaultdict(set)
         for item in analysis['irregularities']:
             irregular[(item['staffCode'], item['date'])].add(IRREGULARITY_FAMILY.get(item['status'], item['status']))
         rows, _cutoff = obs.build_observations(
-            report, index=_index(report, daily_start), grace=policy.late_grace_minutes, employment=employment,
+            report, index=_index(report, daily_start), grace=policy.grace, employment=employment,
             daily_start=daily_start, corrections={},
         )
         observed = defaultdict(set)
@@ -186,6 +187,8 @@ class Command(BaseCommand):
             self._ok('fiches du personnel cohérentes avec les relevés (école, catégorie)')
 
         no_days = Staff.objects.filter(is_active=True, personnel_type__in=EMPLOYMENT_PERSONNEL_TYPES, employment_type='permanent', work_days=[])
+        # NCBS / NCIIBS : collaborateurs sans statut (pas d'emploi du temps).
+        no_days = no_days.exclude(personnel_type='collaborator', school__code__in=aa.NO_TIMETABLE_SCHOOLS)
         if no_days.exists():
             self._warn(f'{no_days.count()} permanent(s) sans jours de présence cochés (jugés comme vacataires)',
                        [f'{p.staff_code} {p.name} ({p.school.code})' for p in no_days.order_by('school__code', 'name')])

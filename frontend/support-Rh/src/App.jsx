@@ -48,8 +48,9 @@ function ModuleLoading() {
 }
 import { SchoolGate } from './components/SchoolPicker.jsx'
 import { canonicalSchoolCode, currentMonth, readStoredSchool, storeSchool } from './utils/school'
-import { PERSONNEL_TYPES, personnelTypeLabel, readStoredPersonnelType, storePersonnelType } from './utils/personnelTypes'
-import { monthLabel, monthOptions } from './utils/months'
+import { personnelTypesForSchool, personnelTypeLabel, readStoredPersonnelType, storePersonnelType } from './utils/personnelTypes'
+import { monthOptions, recentMonths, schoolYearLabel, schoolYearOf } from './utils/months'
+import { MonthSelect } from './components/MonthSelect'
 import { Toaster } from './components/Toaster.jsx'
 import { ChangePasswordDialog, ForcedPasswordScreen, TemporaryPasswordDialog } from './components/PasswordDialogs.jsx'
 import { ForgotPassword } from './components/ForgotPassword.jsx'
@@ -290,6 +291,8 @@ function App() {
   // Aucune donnée prédéfinie : le département est saisi à l'import (créé en DB),
   // le mois = 1er jour du mois du fichier (ex: 2026-10-01 pour 10-01...10-31).
   const [weeklyImports, setWeeklyImports] = useState([])
+  // Tous les mois ayant un relevé (sans limite, chargés une fois à la connexion).
+  const [reportMonths, setReportMonths] = useState([])
   // Ecole globale (Vue d'ensemble, en-tete, modules) : chaque enseignant appartient
   // a une ecole, aucune donnee d'une autre ecole n'est affichee.
   const [storedSchool, setSchool] = useState(() => readStoredSchool())
@@ -301,8 +304,9 @@ function App() {
   const [globalMonth, setGlobalMonth] = useState(() => currentMonth())
   // Mois global (en-tête) : le mois en cours et chaque mois ayant un relevé.
   const globalMonthChoices = useMemo(
-    () => monthOptions(globalMonth, [currentMonth(), ...weeklyImports.map((item) => item.month || item.weekStart?.slice(0, 7))]),
-    [globalMonth, weeklyImports],
+    // 12 derniers mois (toujours) + mois ayant un relevé : choix possible dans tous les modules.
+    () => monthOptions(globalMonth, [...recentMonths(currentMonth(), 12), ...reportMonths, ...weeklyImports.map((item) => item.month || item.weekStart?.slice(0, 7))]),
+    [globalMonth, weeklyImports, reportMonths],
   )
   const [irregularityStateFilter, setIrregularityStateFilter] = useState('pending')
   function changePersonnelType(value) {
@@ -318,6 +322,9 @@ function App() {
     const canonicalCode = canonicalSchoolCode(code)
     setSchool(canonicalCode)
     storeSchool(canonicalCode)
+    if (!personnelTypesForSchool(canonicalCode).some((item) => item.value === personnelType)) {
+      changePersonnelType('collaborator')
+    }
   }
 
   useEffect(() => {
@@ -361,6 +368,16 @@ function App() {
 
     return () => { cancelled = true }
   }, [authUser, activeView])
+
+  // Mois ayant un relevé : une fois par connexion, puis après chaque import.
+  useEffect(() => {
+    if (!authUser) return undefined
+    let cancelled = false
+    apiGet('/api/rh/months/')
+      .then((data) => { if (!cancelled) setReportMonths(data.months || []) })
+      .catch(() => {})
+    return () => { cancelled = true }
+  }, [authUser, weeklyImports.length])
 
   useEffect(() => {
     if (!authUser) return undefined
@@ -676,7 +693,7 @@ function App() {
       <OverviewPipeline
         language={language}
         canImport={canImport}
-        canReplace={authUser.role === 'Fondateur'}
+        canReplace={['Fondateur', 'DRH'].includes(authUser.role)}
         schools={departments}
         school={school}
         onSchool={changeSchool}
@@ -998,16 +1015,15 @@ function App() {
             {authUser.role !== 'Collaborateur' && (
               <label className="topbar-month" title={language === 'fr' ? 'Mois analysé dans tous les modules' : 'Month analyzed in every module'}>
                 <CalendarDays size={14} aria-hidden="true" />
-                <select value={globalMonth} onChange={(event) => { setGlobalMonth(event.target.value); setIrregularityMonth('') }} aria-label={language === 'fr' ? 'Mois global' : 'Global month'}>
-                  {globalMonthChoices.map((value) => <option key={value} value={value}>{monthLabel(value, language === 'fr')}{value === currentMonth() ? (language === 'fr' ? ' · en cours' : ' · current') : ''}</option>)}
-                </select>
+                <MonthSelect value={globalMonth} months={globalMonthChoices} fr={language === 'fr'} ariaLabel={language === 'fr' ? 'Mois global' : 'Global month'}
+                  onChange={(value) => { setGlobalMonth(value); setIrregularityMonth('') }} />
               </label>
             )}
             {authUser.role !== 'Collaborateur' && (
               <label className="topbar-month topbar-category" title={language === 'fr' ? 'Catégorie de départ dans les modules' : 'Starting category for each module'}>
                 <UsersRound size={14} aria-hidden="true" />
                 <select value={personnelType} onChange={(event) => changePersonnelType(event.target.value)} aria-label={language === 'fr' ? 'Catégorie globale' : 'Global category'}>
-                  {PERSONNEL_TYPES.map(({ value }) => <option key={value} value={value}>{personnelTypeLabel(value, language === 'fr')}</option>)}
+                  {personnelTypesForSchool(school).map(({ value }) => <option key={value} value={value}>{personnelTypeLabel(value, language === 'fr')}</option>)}
                 </select>
               </label>
             )}
@@ -1048,7 +1064,7 @@ function App() {
           {activeView === 'accounts' && renderAccounts()}
           </Suspense>
           {authError && <p className="app-error" role="alert">{authError}</p>}
-          <footer className="page-footer"><span>TABULAR <i /> Espace RH</span><span>Année scolaire 2026–2027</span></footer>
+          <footer className="page-footer"><span>TABULAR <i /> Espace RH</span><span>{schoolYearLabel(schoolYearOf(currentMonth()), language === 'fr')}</span></footer>
         </div>
       </main>
       {renderAccountDialogs()}
