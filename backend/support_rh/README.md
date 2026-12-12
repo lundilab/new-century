@@ -28,6 +28,16 @@ Sans `DJANGO_SECRET_KEY`, une clé aléatoire est créée au premier lancement d
 
 Depuis `frontend/support-Rh`, lancer `npm run dev`. Le proxy Vite envoie `/api` vers Django sur `http://127.0.0.1:8000`.
 
+### Données de démonstration
+
+Pour peupler une nouvelle base avec quelques enregistrements entièrement fictifs :
+
+```bash
+python manage.py seed_demo_data
+```
+
+Cette commande idempotente ajoute deux collaborateurs et six pointages de démonstration à NCIL. Elle ne crée aucun compte de connexion et ne modifie pas les données existantes. Les exports réels, la base locale, les fichiers de pointage et les données de paie ne sont pas inclus dans Git ; utilisez les procédures d’import pour charger ces données dans votre environnement autorisé.
+
 ## Créer les comptes
 
 1. Créer le compte fondateur technique avec `python manage.py createsuperuser`. Il est reconnu comme Fondateur.

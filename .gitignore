@@ -8,6 +8,8 @@
 # --- Données réelles du personnel (restent sur la machine / le serveur) ---
 DATA_POINTEUSE/
 backend/support_rh/uploads/
+NC2IL_Presences_Paie_Vacataires_*.xlsx
+NCIL_PartTime_Attendance_Payroll_*.xlsx
 *.sqlite3
 *.sql
 *.bak
